@@ -1,0 +1,78 @@
+<resources>
+    <string name="app_name">Cripta de Lágrimas</string>
+    <string name="menu_subtitle">Mazmorra Roguelike · Nativo para Android</string>
+    <string name="menu_play">DESCENDER</string>
+    <string name="menu_continue">CONTINUAR</string>
+    <string name="menu_controls_hint">Doble joystick · Bombas · Reliquias · Jefes</string>
+    <string name="menu_best_floor">Mejor Piso</string>
+    <string name="menu_best_score">Récord</string>
+    <string name="menu_sound_on">Sonido activo</string>
+    <string name="menu_sound_off">Silenciado</string>
+    <string name="menu_how_to_play">CÓMO JUGAR</string>
+    <string name="menu_close">CERRAR</string>
+    <string name="menu_note_title">Versión Nativa Android</string>
+    <string name="menu_note_body">Este juego se ejecuta directamente en tu teléfono o tablet sin necesidad de PPSSPP ni emuladores. Funciona tanto en vertical como en horizontal.</string>
+
+    <string name="hud_floor">PISO %1$d</string>
+    <string name="hud_score">%1$d</string>
+    <string name="hud_pause">Pausa</string>
+    <string name="hud_bomb">Bomba</string>
+    <string name="hud_room_start">Inicio</string>
+    <string name="hud_room_treasure">Tesoro</string>
+    <string name="hud_room_boss">Jefe</string>
+    <string name="hud_room_shop">Tienda</string>
+    <string name="hud_trapdoor_hint">¡Entra a la trampilla para bajar!</string>
+
+    <string name="pause_title">PAUSA</string>
+    <string name="pause_resume">REANUDAR</string>
+    <string name="pause_restart">NUEVA PARTIDA</string>
+    <string name="pause_menu">MENÚ PRINCIPAL</string>
+    <string name="pause_items">Reliquias</string>
+    <string name="pause_no_items">Aún no llevas reliquias. Explora la sala del tesoro dorada.</string>
+
+    <string name="gameover_title">HAS CAÍDO</string>
+    <string name="gameover_subtitle">Las profundidades reclaman otro recuerdo</string>
+    <string name="gameover_floor">Piso Alcanzado</string>
+    <string name="gameover_enemies">Enemigos Derrotados</string>
+    <string name="gameover_score">Puntuación</string>
+    <string name="gameover_best">Récord Personal</string>
+    <string name="gameover_retry">REINTENTAR</string>
+    <string name="gameover_new_record">¡NUEVO RÉCORD!</string>
+
+    <string name="victory_title">¡SÓTANO PURIFICADO!</string>
+    <string name="victory_subtitle">Venciste al guardián del abismo</string>
+    <string name="victory_continue">SEGUIR BAJANDO</string>
+    <string name="victory_menu">MENÚ PRINCIPAL</string>
+
+    <string name="stat_damage">Daño</string>
+    <string name="stat_tears">Cadencia</string>
+    <string name="stat_speed">Velocidad</string>
+    <string name="stat_range">Alcance</string>
+
+    <string name="help_title">Controles y Salas</string>
+    <string name="help_move">Joystick izquierdo: moverte y esquivar por la sala.</string>
+    <string name="help_shoot">Joystick derecho: disparar lágrimas en cualquier dirección (360°).</string>
+    <string name="help_bomb">Botón de bomba: coloca una bomba que rompe rocas y daña enemigos o jefes.</string>
+    <string name="help_rooms">Dorada: Sala del Tesoro (reliquia gratis) · Verde: Tienda (usa monedas) · Calavera: Jefe del piso.</string>
+    <string name="help_note">Consejo: las rocas agrietadas o vasijas pueden esconder monedas, llaves, bombas o corazones.</string>
+
+    <string name="psp_button">EXPORTAR PARA PPSSPP</string>
+    <string name="psp_dialog_title">Formato PPSSPP</string>
+    <string name="psp_dialog_honest_note">Un teléfono Android no incluye el compilador MIPS (PSPSDK) necesario para generar un EBOOT.PBP ejecutable directamente. Por eso puedes exportar el proyecto fuente real en C listo para compilar gratis en segundos.</string>
+    <string name="psp_includes_title">CONTENIDO DEL ZIP</string>
+    <string name="psp_steps_title">PASOS PARA JUGAR EN PPSSPP</string>
+    <string name="psp_step_1">1. Guarda o comparte el archivo ZIP del proyecto PSP.</string>
+    <string name="psp_step_2">2. Súbelo a GitHub y ejecuta "Build PSP EBOOT.PBP" (o usa Docker pspdev/pspdev) para obtener EBOOT.PBP.</string>
+    <string name="psp_step_3">3. Copia EBOOT.PBP en PSP/GAME/CriptaDeLagrimas/ y ábrelo en PPSSPP.</string>
+    <string name="psp_save_zip">GUARDAR PROYECTO (.ZIP)</string>
+    <string name="psp_share_zip">COMPARTIR (.ZIP)</string>
+    <string name="psp_export_saved">¡Proyecto PSP guardado! Incluye README con los pasos para compilar EBOOT.PBP.</string>
+    <string name="psp_export_error">No se pudo exportar el archivo ZIP. Inténtalo de nuevo.</string>
+
+    <string name="cd_hero_art">Escena atmosférica de la cripta subterránea</string>
+    <string name="cd_player_heart">Corazón de vida</string>
+    <string name="cd_coins">Monedas</string>
+    <string name="cd_bombs">Bombas</string>
+    <string name="cd_keys">Llaves</string>
+    <string name="cd_minimap">Minimapa del piso</string>
+</resources>

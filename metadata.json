@@ -1,0 +1,6 @@
+{
+  "name": "Cripta de Lágrimas",
+  "description": "Juego roguelike de mazmorras con controles de doble joystick, salas procedurales, reliquias, bombas y jefes inspirado en The Binding of Isaac, nativo para Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

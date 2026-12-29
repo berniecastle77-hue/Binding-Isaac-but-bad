@@ -1,0 +1,32 @@
+name: Compilar para PPSSPP (EBOOT.PBP)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-psp:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - name: Descargar codigo
+        uses: actions/checkout@v4
+
+      - name: Compilar EBOOT.PBP
+        working-directory: app/src/main/assets/psp
+        run: |
+          export PATH="/usr/local/pspdev/bin:${PSPDEV:+$PSPDEV/bin:}$PATH"
+          make clean && make
+
+      - name: Guardar archivo para PPSSPP
+        uses: actions/upload-artifact@v4
+        with:
+          name: CriptaDeLagrimas-PPSSPP
+          path: |
+            app/src/main/assets/psp/EBOOT.PBP
+            app/src/main/assets/psp/ICON0.PNG
+            app/src/main/assets/psp/PIC1.PNG
