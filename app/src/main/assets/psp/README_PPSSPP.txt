@@ -13,10 +13,16 @@ CONTROLES EN PSP / PPSSPP:
   - START: Empezar / Pausa
   - HOME: Salir al menu de PPSSPP
 
-NOVEDADES INCLUIDAS (v4.0):
-  - Menu estilo MiSide con personaje original sin copyright (farol animado)
+NOVEDADES INCLUIDAS (v5.0):
+  - Menu estilo MiSide con personaje original, citas y selector de dificultad/ajustes
+  - Laser carmesi mejorado: rompe jarrones, rebota (REBOTADOR) y se divide (DIVISORA)
+  - Familiar Farolito que te sigue y dispara proyectiles espirituales
+  - Transiciones suaves de sala, destellos en bomba/jefe y bajada animada por trampilla
+  - Pantalla de Victoria al superar el Piso 3 con opcion de Modo Infinito (Piso 4+)
+  - Ajustes PSP: volumen separado de Musica/Efectos, 30/60 FPS y Semillas fijas
   - Mazmorra de piedra pintada con tinte dinamico por piso/sala y polvo flotante
   - Sprites sombreados con contorno (personajes, enemigos, jefes, puertas e iconos)
+  - Retratos y dialogos breves en jefes, pactos y salas secretas
   - Musica chiptune dinamica (menu, mazmorra, jefe y salas secretas)
   - Pactos del Diablo y del Angel tras vencer al jefe sin dano rojo
   - Objetos activos: Dado R6 (reroll), Escudo Aura y Libro Furia (x2)

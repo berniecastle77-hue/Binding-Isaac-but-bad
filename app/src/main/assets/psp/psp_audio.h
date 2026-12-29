@@ -54,6 +54,8 @@ typedef struct {
 
 static volatile int g_audioRun = 0;
 static volatile int g_audioMuted = 0;
+static volatile int g_bgmVol = 100;
+static volatile int g_sfxVol = 100;
 static volatile int g_bgmMode = BGM_MENU;
 static int g_audioChannel = -1;
 static int g_audioThread = -1;
@@ -150,13 +152,15 @@ static int audio_thread_fn(SceSize args, void *argp) {
         for (int s = 0; s < AUDIO_SAMPLES; s++) {
             float mix = 0.0f;
             if (!g_audioMuted) {
+                float bgmGain = (float)g_bgmVol * 0.01f;
+                float sfxGain = (float)g_sfxVol * 0.01f;
                 /* Dynamic chiptune BGM layer (soft triangle bass + crisp pulse arp) */
                 step_bgm();
                 if (g_curLeadHz > 1.0f && g_noteEnv > 0.01f) {
                     g_leadPhase += g_curLeadHz / AUDIO_SR;
                     if (g_leadPhase >= 1.0f) g_leadPhase -= 1.0f;
                     float sq = (g_leadPhase < (g_bgmMode == BGM_SECRET ? 0.5f : 0.25f)) ? 1.0f : -1.0f;
-                    mix += sq * g_noteEnv * (g_bgmMode == BGM_BOSS ? 0.055f : 0.042f);
+                    mix += sq * g_noteEnv * (g_bgmMode == BGM_BOSS ? 0.055f : 0.042f) * bgmGain;
                     g_noteEnv -= (g_bgmMode == BGM_BOSS ? 6.5f : 4.2f) / AUDIO_SR;
                     if (g_noteEnv < 0.0f) g_noteEnv = 0.0f;
                 }
@@ -164,7 +168,7 @@ static int audio_thread_fn(SceSize args, void *argp) {
                     g_bassPhase += g_curBassHz / AUDIO_SR;
                     if (g_bassPhase >= 1.0f) g_bassPhase -= 1.0f;
                     float tri = (g_bassPhase < 0.5f) ? (g_bassPhase * 4.0f - 1.0f) : (3.0f - g_bassPhase * 4.0f);
-                    mix += tri * g_bassEnv * (g_bgmMode == BGM_BOSS ? 0.095f : 0.075f);
+                    mix += tri * g_bassEnv * (g_bgmMode == BGM_BOSS ? 0.095f : 0.075f) * bgmGain;
                     g_bassEnv -= 3.2f / AUDIO_SR;
                     if (g_bassEnv < 0.0f) g_bassEnv = 0.0f;
                 }
@@ -178,7 +182,7 @@ static int audio_thread_fn(SceSize args, void *argp) {
                     if (v->phase > AUDIO_PI2) v->phase -= AUDIO_PI2;
                     float tone = sinf(v->phase) * (1.0f - v->noise);
                     float n = snd_noise() * v->noise;
-                    mix += (tone + n) * v->env * v->vol;
+                    mix += (tone + n) * v->env * v->vol * sfxGain;
                     v->env -= v->decay / AUDIO_SR;
                     if (v->env <= 0.0f) { v->env = 0.0f; v->active = 0; }
                 }

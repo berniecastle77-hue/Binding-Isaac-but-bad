@@ -136,7 +136,7 @@ fun PspExportDialog(onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.labelSmall,
                             color = TearCyan,
                         )
-                        Text("• main.c, font5x7.h y psp_audio.h (Edición v4.0)", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
+                        Text("• main.c, font5x7.h y psp_audio.h (Edición v5.0)", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
                         Text("• menu_art.h y dungeon_art.h (Menú y texturas PSP)", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
                         Text("• Makefile — Compilación oficial PSPSDK + audio", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)
                         Text("• ICON0.PNG (144×80) y PIC1.PNG (480×272)", style = MaterialTheme.typography.bodyMedium, color = ParchmentMuted)

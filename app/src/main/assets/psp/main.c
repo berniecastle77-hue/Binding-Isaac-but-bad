@@ -1,15 +1,14 @@
 /*
- * Cripta de Lagrimas - Deluxe PSP / PPSSPP Homebrew Edition (480x272)
+ * Cripta de Lagrimas - Deluxe PSP / PPSSPP Homebrew Edition v5.0 (480x272)
  * Includes:
- *   - Dynamic 4-mode chiptune BGM + 16 synthesized SFX (psp_audio.h)
- *   - 3 playable characters (Lazaro, Vespera, Bruto) with signature Active Items (L)
- *   - Devil & Angel Pact portals after flawless boss kills
- *   - Cards & Pills consumables (SELECT): Sol, Vida, Tesoro, Veloz, Poder
- *   - New special rooms: Curse Room, 2-wave Challenge Room, Slot Machine in Shop
- *   - Secret room behind cracked wall (bomb), locked Treasure rooms (keys floor 2+)
- *   - 8 Relics with synergies (Triple, Bounce, Split, Continuous Crimson Laser, Orbital)
- *   - 5 Enemies + 3 two-phase Bosses with telegraphed floor attacks
- *   - Flickering alpha-blended torches, persistent decals, floating dmg/CRIT text, hitstop
+ *   - MiSide-style animated main menu with copyright-free lantern keeper
+ *   - Painted 432x222 dungeon stone texture tinted per biome/special room
+ *   - Dynamic 4-mode chiptune BGM + 16 synthesized SFX with split BGM/SFX volume
+ *   - 3 playable characters with Active Items (L) and portrait dialogues
+ *   - Farolito familiar companion (follows & fires spirit bolts)
+ *   - Laser synergies (pot break, Bounce L-reflection, Split shards, Triple braid)
+ *   - Room slide transitions, bomb/boss screen flashes, trapdoor drop & Victory/Endless
+ *   - Normal / Dificil mode, repeatable Seed presets, and 30/60 FPS option
  *   - Bestiary + 8 Achievements persisted in save.dat
  */
 #include <pspkernel.h>
@@ -29,7 +28,7 @@
 #include "menu_art.h"
 #include "dungeon_art.h"
 
-PSP_MODULE_INFO("CriptaDeLagrimas", 0, 4, 0);
+PSP_MODULE_INFO("CriptaDeLagrimas", 0, 5, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 #define SCREEN_W 480
@@ -72,7 +71,10 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define C_ORANGE COL(255, 158, 100)
 #define C_PINK   COL(255, 120, 195)
 
-enum GameState { STATE_MENU = 0, STATE_BESTIARY = 1, STATE_PLAY = 2, STATE_PAUSE = 3, STATE_GAMEOVER = 4 };
+enum GameState {
+    STATE_MENU = 0, STATE_BESTIARY = 1, STATE_PLAY = 2,
+    STATE_PAUSE = 3, STATE_GAMEOVER = 4, STATE_SETTINGS = 5, STATE_VICTORY = 6
+};
 enum RoomType {
     ROOM_START = 0, ROOM_NORMAL = 1, ROOM_TREASURE = 2, ROOM_SHOP = 3,
     ROOM_BOSS = 4, ROOM_SECRET = 5, ROOM_CURSE = 6, ROOM_CHALLENGE = 7,
@@ -182,10 +184,25 @@ static volatile int g_running = 1;
 static uint32_t *g_fb0 = NULL, *g_fb1 = NULL;
 static int g_curBuf = 0;
 
+static const uint32_t SEED_PRESETS[6] = { 0u, 1337u, 2026u, 6660u, 7777u, 9001u };
+static const char *CHAR_QUOTES[3] = {
+    "\"SEGURO HAY SALIDA.\"",
+    "\"EL FAROL NOS GUIA.\"",
+    "\"ROMPAMOS TODO!\""
+};
+
 static SaveData g_save;
 static int g_state = STATE_MENU;
 static int g_menuCursor = 0;
+static int g_settingsCursor = 0;
 static int g_charIdx = 0;
+static int g_difficulty = 0;   /* 0: Normal, 1: Dificil */
+static int g_fps30 = 0;        /* 0: 60 FPS, 1: 30 FPS (ahorro PSP) */
+static int g_seedPreset = 0;   /* 0: Aleatoria, 1..5: fija */
+static uint32_t g_activeSeed = 0;
+static int g_endless = 0;
+static uint32_t g_frameCount = 1u;
+
 static uint32_t g_dungPalCur[256];
 static int g_cachedPalKey = -1;
 static int g_floor = 1, g_score = 0, g_runKills = 0, g_newRecord = 0;
@@ -210,7 +227,13 @@ static float g_shootCd = 0.0f, g_invuln = 0.0f, g_swapCd = 0.0f, g_orbAngle = 0.
 static int g_lookX = 0, g_lookY = 1;
 static int g_hasRelic[REL_COUNT];
 static int g_laserActive = 0, g_laserDirX = 0, g_laserDirY = 1;
-static float g_laserTick = 0.0f;
+static float g_laserTick = 0.0f, g_laserSplitCd = 0.0f;
+static int g_laserHasBounce = 0, g_laserBounceX = 0, g_laserBounceY = 0;
+static int g_laserBounceDirX = 0, g_laserBounceDirY = 0;
+
+/* Familiar companion (Farolito) */
+static int g_hasFamiliar = 0;
+static float g_famX = 240.0f, g_famY = 148.0f, g_famCd = 0.9f;
 
 /* Active item, Card/Pill, temporary buffs */
 static int g_activeCharge = 0, g_activeMax = 3;
@@ -218,7 +241,19 @@ static int g_bookActiveRoom = 0;
 static float g_shieldTimer = 0.0f, g_pillSpeedTimer = 0.0f, g_pillPowerTimer = 0.0f;
 static int g_heldCard = CARD_NONE;
 
-/* Banners & effects */
+/* Transitions, flashes, portrait dialogues & banners */
+static float g_transTimer = 0.0f;
+static int g_transDirX = 0, g_transDirY = 0;
+static float g_flashAlpha = 0.0f;
+static uint32_t g_flashCol = COL(255, 255, 255);
+static float g_dropTimer = 0.0f;
+
+static float g_dlgTimer = 0.0f;
+static int g_dlgWho = 0; /* 0:player 1:boss 2:devil 3:angel */
+static int g_dlgSub = 0;
+static char g_dlgSpeaker[24], g_dlgLine[48];
+static uint32_t g_dlgCol = C_CYAN;
+
 static char g_bannerText[64], g_bannerSub[64];
 static uint32_t g_bannerCol = C_CYAN;
 static float g_bannerTimer = 0.0f, g_shake = 0.0f;
@@ -236,6 +271,12 @@ static void show_banner(const char *t, const char *s, uint32_t col, float dur) {
     strncpy(g_bannerText, t, sizeof(g_bannerText) - 1); g_bannerText[sizeof(g_bannerText) - 1] = '\0';
     strncpy(g_bannerSub, s ? s : "", sizeof(g_bannerSub) - 1); g_bannerSub[sizeof(g_bannerSub) - 1] = '\0';
     g_bannerCol = col; g_bannerTimer = dur;
+}
+
+static void show_dialog(int who, int sub, const char *speaker, const char *line, uint32_t col, float dur) {
+    g_dlgWho = who; g_dlgSub = sub; g_dlgCol = col; g_dlgTimer = dur;
+    strncpy(g_dlgSpeaker, speaker, sizeof(g_dlgSpeaker) - 1); g_dlgSpeaker[sizeof(g_dlgSpeaker) - 1] = '\0';
+    strncpy(g_dlgLine, line, sizeof(g_dlgLine) - 1); g_dlgLine[sizeof(g_dlgLine) - 1] = '\0';
 }
 
 static void add_ftext(float x, float y, const char *txt, uint32_t col) {
@@ -456,10 +497,11 @@ static void spawn_wave(Room *rm, int count) {
         e->kind = (int)(frand() * ((g_floor >= 2) ? 5.0f : 4.0f));
         e->x = ROOM_X + WALL_T + 50 + frand() * (ROOM_W - WALL_T * 2 - 100);
         e->y = ROOM_Y + WALL_T + 38 + frand() * (ROOM_H - WALL_T * 2 - 76);
-        e->hp = (e->kind == E_FLY ? 8.0f : 13.0f) + g_floor * 2.5f;
+        float hpMult = g_difficulty ? 1.35f : 1.0f;
+        e->hp = ((e->kind == E_FLY ? 8.0f : 13.0f) + g_floor * 2.5f) * hpMult;
         e->maxHp = e->hp;
         e->r = (e->kind == E_FLY) ? 8 : (e->kind == E_CHARGER ? 12 : 10);
-        e->cooldown = 0.8f + frand() * 1.1f;
+        e->cooldown = (0.8f + frand() * 1.1f) * (g_difficulty ? 0.80f : 1.0f);
     }
     rm->cleared = 0;
 }
@@ -516,7 +558,9 @@ static void populate_room(Room *rm) {
             b->active = 1; b->isBoss = 1;
             int bi = (g_floor - 1) % 3;
             b->kind = (bi == 0) ? E_BOSS_GORGOROTH : (bi == 1) ? E_BOSS_OSARIO : E_BOSS_ESPECTRO;
-            b->x = cx; b->y = cy - 10; b->hp = 78.0f + g_floor * 34.0f; b->maxHp = b->hp; b->r = 21; b->cooldown = 1.3f;
+            b->x = cx; b->y = cy - 10;
+            b->hp = (78.0f + g_floor * 34.0f) * (g_difficulty ? 1.35f : 1.0f);
+            b->maxHp = b->hp; b->r = 21; b->cooldown = g_difficulty ? 1.05f : 1.3f;
             break;
         }
         default: {
@@ -638,20 +682,25 @@ static void generate_floor(int floorNum) {
 
 static void start_game(void) {
     const CharDef *cd = &CHARS[g_charIdx];
+    g_activeSeed = (g_seedPreset > 0) ? SEED_PRESETS[g_seedPreset] : (0x51A7C0DEu ^ (g_frameCount * 2654435761u));
+    g_rng = g_activeSeed ? g_activeSeed : 1337u;
     g_maxHp = cd->maxHp; g_hp = cd->maxHp; g_soulHp = cd->soulHp;
     g_dmg = cd->dmg; g_speed = cd->speed; g_fireCdBase = cd->fireCd;
     g_activeMax = cd->activeMax; g_activeCharge = cd->activeMax;
     g_bombs = cd->bombs; g_keys = cd->keys; g_coins = 6;
     g_heldCard = CARD_NONE; g_bookActiveRoom = 0; g_shieldTimer = 0; g_pillSpeedTimer = 0; g_pillPowerTimer = 0;
+    g_hasFamiliar = 0; g_famX = ROOM_X + ROOM_W / 2.0f - 22.0f; g_famY = ROOM_Y + ROOM_H / 2.0f - 10.0f; g_famCd = 0.8f;
+    g_transTimer = 0.0f; g_flashAlpha = 0.0f; g_dropTimer = 0.0f; g_dlgTimer = 0.0f; g_endless = 0;
     g_score = 0; g_runKills = 0; g_newRecord = 0; g_invuln = 0.5f; g_shootCd = 0.0f;
     memset(g_hasRelic, 0, sizeof(g_hasRelic));
     g_state = STATE_PLAY;
     sfx_trigger(SFX_UI);
     generate_floor(1);
+    show_dialog(0, g_charIdx, CHARS[g_charIdx].name, CHAR_QUOTES[g_charIdx], C_CYAN, 2.6f);
 }
 
 static void update_bgm_for_room(void) {
-    if (g_state == STATE_MENU || g_state == STATE_BESTIARY) { g_bgmMode = BGM_MENU; return; }
+    if (g_state == STATE_MENU || g_state == STATE_BESTIARY || g_state == STATE_SETTINGS || g_state == STATE_VICTORY) { g_bgmMode = BGM_MENU; return; }
     Room *rm = &g_rooms[g_curRoom];
     if (rm->type == ROOM_BOSS && !rm->cleared) g_bgmMode = BGM_BOSS;
     else if (rm->type == ROOM_SECRET || rm->type == ROOM_DEVIL || rm->type == ROOM_ANGEL || rm->type == ROOM_CURSE) g_bgmMode = BGM_SECRET;
@@ -693,7 +742,11 @@ static void grant_relic(int id) {
     if (id == REL_AMBER) g_dmg += 1.5f;
     else if (id == REL_BOOTS) { g_speed += 0.65f; g_fireCdBase = (g_fireCdBase > 0.14f) ? g_fireCdBase - 0.05f : 0.12f; }
     else if (id == REL_IRON) { g_soulHp += 4; if (g_soulHp > 8) g_soulHp = 8; g_hp = g_maxHp; }
-    g_score += 150;
+    else if (id == REL_ORBITAL && !g_hasFamiliar) {
+        g_hasFamiliar = 1; g_famX = g_px - 18.0f; g_famY = g_py - 12.0f;
+        show_dialog(0, g_charIdx, "FAROLITO", "ME UNO A TI!", C_CYAN, 2.5f);
+    }
+    g_score += g_difficulty ? 300 : 150;
     if (g_score > g_save.bestScore) { g_save.bestScore = g_score; g_newRecord = 1; save_data(); }
     spawn_particles(g_px, g_py, RELIC_COLS[id], 18);
     show_banner(RELIC_NAMES[id], RELIC_DESCS[id], RELIC_COLS[id], 2.7f);
@@ -771,7 +824,7 @@ static void use_card_or_pill(void) {
 static void kill_enemy(Room *rm, Enemy *en) {
     en->active = 0; g_runKills++;
     if (en->kind >= 0 && en->kind < 8) g_save.kills[en->kind]++;
-    int pts = en->isBoss ? 600 * g_floor : 50 * g_floor;
+    int pts = (en->isBoss ? 600 * g_floor : 50 * g_floor) * (g_difficulty ? 2 : 1);
     g_score += pts;
     if (g_score > g_save.bestScore) { g_save.bestScore = g_score; g_newRecord = 1; }
     save_data();
@@ -779,17 +832,22 @@ static void kill_enemy(Room *rm, Enemy *en) {
     spawn_particles(en->x, en->y, en->isBoss ? C_GOLD : C_RED, en->isBoss ? 28 : 10);
     g_hitstop = en->isBoss ? 0.14f : 0.025f;
     g_shake = en->isBoss ? 10.0f : 2.2f;
+    if (en->isBoss) { g_flashAlpha = 0.72f; g_flashCol = COL(255, 246, 214); }
     sfx_trigger(en->isBoss ? SFX_BOMB : SFX_DIE);
     unlock_ach(ACH_FIRST_KILL);
     if (en->isBoss) {
         unlock_ach(ACH_BOSS_KILL);
         rm->hasTrapdoor = 1;
         rm->peds[0] = (Pedestal){1, pick_unowned_relic(), 0, 0, ROOM_X + ROOM_W / 2.0f, ROOM_Y + ROOM_H / 2.0f + 36};
+        if (!g_hasFamiliar) {
+            g_hasFamiliar = 1; g_famX = g_px - 20.0f; g_famY = g_py - 12.0f;
+            show_dialog(0, g_charIdx, "FAROLITO", "VOY CONTIGO!", C_CYAN, 2.8f);
+        }
         if (!g_tookRedDmgOnFloor) {
             rm->pactPortal = (frand() < 0.5f && g_floor >= 2) ? 2 : 1; /* 1:DEVIL 2:ANGEL */
             show_banner(rm->pactPortal == 1 ? "PACTO DEL DIABLO!" : "SALA DEL ANGEL!", "ENTRA AL PORTAL SUPERIOR", rm->pactPortal == 1 ? C_RED : C_SOUL, 3.2f);
         } else {
-            show_banner("JEFE DERROTADO!", "ENTRA EN LA TRAMPILLA", C_GOLD, 3.0f);
+            show_banner("JEFE DERROTADO!", (g_floor == 3 && !g_endless) ? "TRAMPILLA -> FINAL!" : "ENTRA EN LA TRAMPILLA", C_GOLD, 3.0f);
         }
         update_bgm_for_room();
     }
@@ -797,6 +855,7 @@ static void kill_enemy(Room *rm, Enemy *en) {
 
 static void explode_bomb(Room *rm, float bx, float by) {
     sfx_trigger(SFX_BOMB); g_shake = 8.5f; g_hitstop = 0.05f;
+    g_flashAlpha = 0.42f; g_flashCol = COL(255, 224, 178);
     add_decal(rm, (int)bx, (int)by, 20, COL(20, 15, 13));
     spawn_particles(bx, by, C_ORANGE, 22);
     float br = 68.0f;
@@ -862,12 +921,21 @@ static void enter_room_dir(int dir) {
     g_curRoom = nb; g_rooms[nb].visited = 1; g_bookActiveRoom = 0;
     memset(g_tears, 0, sizeof(g_tears)); memset(g_bombsList, 0, sizeof(g_bombsList)); memset(g_hazards, 0, sizeof(g_hazards));
     g_swapCd = 0.35f;
+    g_transTimer = 0.22f; g_transDirX = dx[dir]; g_transDirY = dy[dir];
     if (dir == 0) { g_px = ROOM_X + ROOM_W / 2.0f; g_py = ROOM_Y + ROOM_H - WALL_T - 20; }
     if (dir == 1) { g_px = ROOM_X + ROOM_W / 2.0f; g_py = ROOM_Y + WALL_T + 20; }
     if (dir == 2) { g_px = ROOM_X + ROOM_W - WALL_T - 20; g_py = ROOM_Y + ROOM_H / 2.0f; }
     if (dir == 3) { g_px = ROOM_X + WALL_T + 20; g_py = ROOM_Y + ROOM_H / 2.0f; }
-    if (g_rooms[nb].type == ROOM_BOSS && !g_rooms[nb].cleared) { sfx_trigger(SFX_BOSS_ROAR); g_shake = 6.0f; }
-    else sfx_trigger(SFX_UI);
+    g_famX = g_px - dx[dir] * 12.0f; g_famY = g_py - dy[dir] * 12.0f;
+    if (g_rooms[nb].type == ROOM_BOSS && !g_rooms[nb].cleared) {
+        sfx_trigger(SFX_BOSS_ROAR); g_shake = 6.0f;
+        int bk = (g_floor - 1) % 3;
+        const char *bl = (bk == 0) ? "TU FIN ESTA AQUI!" : (bk == 1) ? "HUESOS Y CENIZAS!" : "NO ESCAPARAS...";
+        show_dialog(1, bk, ENEMY_NAMES[E_BOSS_GORGOROTH + bk], bl, C_RED, 2.8f);
+    } else if (g_rooms[nb].type == ROOM_SECRET) {
+        show_dialog(0, g_charIdx, CHARS[g_charIdx].name, "UN TESORO OCULTO!", C_CYAN, 2.3f);
+        sfx_trigger(SFX_SECRET);
+    } else sfx_trigger(SFX_UI);
     update_bgm_for_room();
 }
 
@@ -875,6 +943,10 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
     float dt = 1.0f / 60.0f;
     g_time += dt;
     if (g_hitstop > 0.0f) { g_hitstop -= dt; return; }
+    if (g_transTimer > 0.0f) { g_transTimer -= dt; if (g_transTimer < 0.0f) g_transTimer = 0.0f; }
+    if (g_flashAlpha > 0.0f) { g_flashAlpha -= dt * 2.4f; if (g_flashAlpha < 0.0f) g_flashAlpha = 0.0f; }
+    if (g_dlgTimer > 0.0f) { g_dlgTimer -= dt; if (g_dlgTimer < 0.0f) g_dlgTimer = 0.0f; }
+    if (g_laserSplitCd > 0.0f) g_laserSplitCd -= dt;
     if (g_shootCd > 0) g_shootCd -= dt;
     if (g_invuln > 0) g_invuln -= dt;
     if (g_shieldTimer > 0) g_shieldTimer -= dt;
@@ -884,6 +956,25 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
     if (g_bannerTimer > 0) g_bannerTimer -= dt;
     if (g_shake > 0) g_shake -= dt * 20.0f;
     if (g_shake < 0) g_shake = 0;
+
+    /* Trapdoor animated drop before next floor or Victory */
+    if (g_dropTimer > 0.0f) {
+        g_dropTimer -= dt;
+        if (g_dropTimer <= 0.0f) {
+            g_dropTimer = 0.0f;
+            if (g_floor == 3 && !g_endless) {
+                g_state = STATE_VICTORY;
+                g_score += g_difficulty ? 1500 : 1000;
+                if (g_score > g_save.bestScore) { g_save.bestScore = g_score; g_newRecord = 1; }
+                save_data();
+                sfx_trigger(SFX_RELIC);
+                update_bgm_for_room();
+            } else {
+                generate_floor(g_floor + 1);
+            }
+        }
+        return;
+    }
 
     if (pressed & PSP_CTRL_START) { g_state = STATE_PAUSE; sfx_trigger(SFX_UI); return; }
     if (pressed & PSP_CTRL_LTRIGGER) use_active_item();
@@ -916,12 +1007,17 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
         populate_room(pr);
         g_curRoom = g_roomCount - 1;
         g_px = cx; g_py = ROOM_Y + ROOM_H - WALL_T - 26;
-        g_swapCd = 0.4f;
+        g_swapCd = 0.4f; g_transTimer = 0.22f; g_transDirX = 0; g_transDirY = -1;
         unlock_ach(ACH_PACT);
         sfx_trigger(SFX_SECRET);
+        if (!g_hasFamiliar) { g_hasFamiliar = 1; g_famX = g_px - 20.0f; g_famY = g_py - 12.0f; }
         show_banner(pactType == ROOM_DEVIL ? "SALA DEL DIABLO" : "SALA DEL ANGEL",
                     pactType == ROOM_DEVIL ? "COSTE: 1 CORAZON MAX" : "BENDICION GRATUITA",
                     pactType == ROOM_DEVIL ? C_RED : C_SOUL, 2.5f);
+        show_dialog(pactType == ROOM_DEVIL ? 2 : 3, 0,
+                    pactType == ROOM_DEVIL ? "DIABLO" : "ANGEL",
+                    pactType == ROOM_DEVIL ? "PODER A CAMBIO DE SANGRE" : "LA LUZ TE PROTEGE",
+                    pactType == ROOM_DEVIL ? C_RED : C_SOUL, 3.0f);
         update_bgm_for_room();
         return;
     }
@@ -1010,7 +1106,32 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
     if (pad->Buttons & PSP_CTRL_SQUARE)   sx = -1;
     if (pad->Buttons & PSP_CTRL_CIRCLE)   sx = 1;
 
-    g_laserActive = 0;
+    /* Farolito familiar follow & auto-fire */
+    if (g_hasFamiliar) {
+        float tx = g_px - g_lookX * 18.0f + sinf(g_time * 3.0f) * 6.0f;
+        float ty = g_py - 14.0f + cosf(g_time * 3.8f) * 4.0f;
+        g_famX += (tx - g_famX) * 0.12f;
+        g_famY += (ty - g_famY) * 0.12f;
+        g_famCd -= dt;
+        if (!rm->cleared && g_famCd <= 0.0f) {
+            int best = -1; float bestD2 = 220.0f * 220.0f;
+            for (int e = 0; e < rm->enemyCount; e++) {
+                Enemy *en = &rm->enemies[e]; if (!en->active) continue;
+                float ex = en->x - g_famX, ey = en->y - g_famY, d2 = ex * ex + ey * ey;
+                if (d2 < bestD2) { bestD2 = d2; best = e; }
+            }
+            if (best >= 0) {
+                Enemy *en = &rm->enemies[best];
+                float dx = en->x - g_famX, dy = en->y - g_famY, d = sqrtf(dx * dx + dy * dy);
+                if (d > 1.0f) {
+                    spawn_tear(g_famX, g_famY, (dx / d) * 4.6f, (dy / d) * 4.6f, 1, 2.0f + 0.5f * g_floor, C_CYAN, 3, 0, 0);
+                    g_famCd = 0.95f;
+                }
+            }
+        }
+    }
+
+    g_laserActive = 0; g_laserHasBounce = 0;
     float curDmg = effective_dmg();
     float curFireCd = g_fireCdBase * (g_pillSpeedTimer > 0.0f ? 0.72f : 1.0f);
     if (sx != 0 || sy != 0) {
@@ -1018,16 +1139,28 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
         if (g_hasRelic[REL_LASER]) {
             g_laserActive = 1; g_laserDirX = sx; g_laserDirY = sy;
             if (g_shake < 1.3f) g_shake = 1.3f;
+            float wx = (sx > 0) ? (ROOM_X + ROOM_W - WALL_T) : (sx < 0 ? (ROOM_X + WALL_T) : g_px);
+            float wy = (sy > 0) ? (ROOM_Y + ROOM_H - WALL_T) : (sy < 0 ? (ROOM_Y + WALL_T) : g_py);
+            if (g_hasRelic[REL_BOUNCE]) {
+                g_laserHasBounce = 1;
+                g_laserBounceX = (int)wx; g_laserBounceY = (int)wy;
+                g_laserBounceDirX = (sy != 0) ? ((g_px < cx) ? 1 : -1) : 0;
+                g_laserBounceDirY = (sx != 0) ? ((g_py < cy) ? 1 : -1) : 0;
+            }
             g_laserTick -= dt;
             if (g_laserTick <= 0.0f) {
                 g_laserTick = 0.09f; sfx_trigger(SFX_LASER);
                 float thick = g_hasRelic[REL_TRIPLE] ? 20.0f : 12.0f;
-                /* Destroy pots along the beam path */
+                /* Destroy pots along primary & bounced beam paths */
                 for (int o = 0; o < rm->obsCount; o++) {
                     Obstacle *ob = &rm->obs[o];
                     if (!ob->active || ob->kind != OBS_POT) continue;
                     int potHit = (sx != 0 && fabsf(ob->y - g_py) < 10.0f + thick && (ob->x - g_px) * sx >= -4.0f) ||
                                  (sy != 0 && fabsf(ob->x - g_px) < 10.0f + thick && (ob->y - g_py) * sy >= -4.0f);
+                    if (!potHit && g_laserHasBounce) {
+                        potHit = (g_laserBounceDirX != 0 && fabsf(ob->y - wy) < 10.0f + thick && (ob->x - wx) * g_laserBounceDirX >= -4.0f) ||
+                                 (g_laserBounceDirY != 0 && fabsf(ob->x - wx) < 10.0f + thick && (ob->y - wy) * g_laserBounceDirY >= -4.0f);
+                    }
                     if (potHit) {
                         ob->active = 0;
                         spawn_particles(ob->x, ob->y, COL(188, 124, 82), 9);
@@ -1037,24 +1170,37 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
                         if (frand() < 0.45f) spawn_random_loot(rm, ob->x, ob->y);
                     }
                 }
-                /* Burn enemies along the beam path */
+                /* Burn enemies along primary & bounced beam paths (+ Split shards!) */
                 for (int e = 0; e < rm->enemyCount; e++) {
                     Enemy *en = &rm->enemies[e];
                     if (!en->active) continue;
                     int hit = (sx != 0 && fabsf(en->y - g_py) < en->r + thick && (en->x - g_px) * sx >= 0) ||
                               (sy != 0 && fabsf(en->x - g_px) < en->r + thick && (en->y - g_py) * sy >= 0);
-                    if (hit) {
-                        float ld = curDmg * 0.48f;
+                    int bHit = 0;
+                    if (!hit && g_laserHasBounce) {
+                        bHit = (g_laserBounceDirX != 0 && fabsf(en->y - wy) < en->r + thick && (en->x - wx) * g_laserBounceDirX >= 0) ||
+                               (g_laserBounceDirY != 0 && fabsf(en->x - wx) < en->r + thick && (en->y - wy) * g_laserBounceDirY >= 0);
+                    }
+                    if (hit || bHit) {
+                        float ld = curDmg * (bHit ? 0.36f : 0.48f);
                         en->hp -= ld; en->flash = 0.08f;
-                        spawn_particles(en->x, en->y, C_ORANGE, 2);
+                        spawn_particles(en->x, en->y, bHit ? C_GREEN : C_ORANGE, 2);
+                        if (g_hasRelic[REL_SPLIT] && g_laserSplitCd <= 0.0f) {
+                            g_laserSplitCd = 0.22f;
+                            if (sx != 0) {
+                                spawn_tear(en->x, en->y, 0.0f, -4.4f, 1, curDmg * 0.35f, C_ORANGE, 3, 0, 0);
+                                spawn_tear(en->x, en->y, 0.0f,  4.4f, 1, curDmg * 0.35f, C_ORANGE, 3, 0, 0);
+                            } else {
+                                spawn_tear(en->x, en->y, -4.4f, 0.0f, 1, curDmg * 0.35f, C_ORANGE, 3, 0, 0);
+                                spawn_tear(en->x, en->y,  4.4f, 0.0f, 1, curDmg * 0.35f, C_ORANGE, 3, 0, 0);
+                            }
+                        }
                         if (ld >= 3.0f) add_ftext(en->x, en->y - 10, "CRIT!", C_GOLD);
                         if (en->hp <= 0) kill_enemy(rm, en);
                     }
                 }
                 /* Impact ember sparks at room wall */
-                float wx = (sx > 0) ? (ROOM_X + ROOM_W - WALL_T) : (sx < 0 ? (ROOM_X + WALL_T) : g_px);
-                float wy = (sy > 0) ? (ROOM_Y + ROOM_H - WALL_T) : (sy < 0 ? (ROOM_Y + WALL_T) : g_py);
-                spawn_particles(wx, wy, C_GOLD, 1);
+                spawn_particles(wx, wy, g_laserHasBounce ? C_GREEN : C_GOLD, 1);
             }
         } else if (g_shootCd <= 0.0f) {
             float ang = atan2f((float)sy, (float)sx);
@@ -1125,10 +1271,15 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
         }
     }
 
-    /* Trapdoor */
-    if (rm->hasTrapdoor && g_swapCd <= 0.0f) {
+    /* Trapdoor animated drop */
+    if (rm->hasTrapdoor && g_swapCd <= 0.0f && g_dropTimer <= 0.0f) {
         float dx = g_px - cx, dy = g_py - (cy - 10.0f);
-        if (dx * dx + dy * dy < 20 * 20) { g_score += 300 * g_floor; sfx_trigger(SFX_SECRET); generate_floor(g_floor + 1); return; }
+        if (dx * dx + dy * dy < 20 * 20) {
+            g_score += 300 * g_floor * (g_difficulty ? 2 : 1);
+            g_dropTimer = 0.55f;
+            sfx_trigger(SFX_SECRET);
+            return;
+        }
     }
 
     /* Bombs */
@@ -1235,11 +1386,13 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
                 }
             }
         } else {
-            float es = (en->kind == E_FLY) ? 1.15f : (en->kind == E_CHARGER ? 1.35f : 0.78f);
+            float es = (en->kind == E_FLY ? 1.15f : (en->kind == E_CHARGER ? 1.35f : 0.78f)) * (g_difficulty ? 1.18f : 1.0f);
             if (en->kind == E_ORBITER) { en->x += -ny + nx * 0.35f; en->y += nx + ny * 0.35f; }
             else { en->x += nx * es; en->y += ny * es; }
             if ((en->kind == E_SPITTER || en->kind == E_ORBITER) && en->cooldown <= 0.0f) {
-                spawn_tear(en->x, en->y, nx * 2.7f, ny * 2.7f, 0, 1, C_RED, 4, 0, 0); en->cooldown = 2.0f;
+                float ts = g_difficulty ? 3.25f : 2.7f;
+                spawn_tear(en->x, en->y, nx * ts, ny * ts, 0, 1, C_RED, 4, 0, 0);
+                en->cooldown = g_difficulty ? 1.55f : 2.0f;
             }
         }
         if (en->x < ROOM_X + WALL_T + en->r) en->x = ROOM_X + WALL_T + en->r;
@@ -1690,9 +1843,7 @@ static void draw_slot_machine(int mx, int my) {
     draw_text(mx - 6, my + 19, "1$", 1, C_GOLD);
 }
 
-static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int sy, int triple) {
-    int ox = px0 + dirX * 8;
-    int oy = py0 + dirY * 6;
+static void draw_laser_segment(int ox, int oy, int dirX, int dirY, int sx, int sy, int triple, int isBounce) {
     int minX = ROOM_X + WALL_T + sx;
     int maxX = ROOM_X + ROOM_W - WALL_T + sx;
     int minY = ROOM_Y + WALL_T + sy;
@@ -1708,21 +1859,24 @@ static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int
     int yStart = (oy < ey) ? oy : ey;
 
     float pulse = 0.5f + 0.5f * sinf(g_time * 44.0f);
-    int baseR = triple ? 10 : 6;
+    int baseR = (triple ? 10 : 6) - (isBounce ? 2 : 0);
+    if (baseR < 4) baseR = 4;
     int glowR = baseR + 9 + (int)(pulse * 3.0f);
     int rubyR = baseR + 3 + (int)(pulse * 2.0f);
     int coreR = (triple ? 4 : 2) + (int)(pulse * 1.5f);
+    if (isBounce && coreR > 2) coreR--;
 
-    /* 1. Soft wide crimson floor glow & mid aura */
+    int gR = isBounce ? 90 : 220, gG = isBounce ? 230 : 28, gB = isBounce ? 110 : 48;
+    int mR = isBounce ? 130 : 255, mG = isBounce ? 245 : 56, mB = isBounce ? 130 : 72;
+
     if (horiz) {
-        blend_rect(xStart, oy - glowR, len, glowR * 2, 220, 28, 48, 52);
-        blend_rect(xStart, oy - rubyR, len, rubyR * 2, 255, 56, 72, 108);
+        blend_rect(xStart, oy - glowR, len, glowR * 2, gR, gG, gB, 52);
+        blend_rect(xStart, oy - rubyR, len, rubyR * 2, mR, mG, mB, 108);
     } else {
-        blend_rect(ox - glowR, yStart, glowR * 2, len, 220, 28, 48, 52);
-        blend_rect(ox - rubyR, yStart, rubyR * 2, len, 255, 56, 72, 108);
+        blend_rect(ox - glowR, yStart, glowR * 2, len, gR, gG, gB, 52);
+        blend_rect(ox - rubyR, yStart, rubyR * 2, len, mR, mG, mB, 108);
     }
 
-    /* 2. Organic pulsing plasma waves + incandescent white-hot core */
     int seg = 6;
     for (int d = 0; d < len; d += seg) {
         int sl = (d + seg > len) ? (len - d) : seg;
@@ -1732,9 +1886,11 @@ static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int
         int wEdge = baseR + (int)(fabsf(wave2) * 3.0f);
         int wMid  = (baseR * 2) / 3 + (int)(pulse * 1.5f);
         int wCore = coreR + ((d / seg) % 2 == 0 ? 1 : 0);
-        uint32_t outerCol = (wave > 0.0f) ? COL(206, 26, 48) : COL(168, 18, 40);
-        uint32_t midCol   = (wave2 > 0.0f) ? COL(255, 118, 68) : COL(255, 76, 76);
-        uint32_t coreCol  = COL(255, 242, 232);
+        uint32_t outerCol = isBounce ? (wave > 0.0f ? COL(66, 200, 108) : COL(40, 160, 82))
+                                     : (wave > 0.0f ? COL(206, 26, 48) : COL(168, 18, 40));
+        uint32_t midCol   = isBounce ? (wave2 > 0.0f ? COL(170, 255, 165) : COL(110, 232, 130))
+                                     : (wave2 > 0.0f ? COL(255, 118, 68) : COL(255, 76, 76));
+        uint32_t coreCol  = isBounce ? COL(242, 255, 240) : COL(255, 242, 232);
 
         if (horiz) {
             int segX = ox + dirX * d - (dirX < 0 ? sl : 0);
@@ -1749,7 +1905,6 @@ static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int
         }
     }
 
-    /* 3. Spiraling energy helix arcs (extra gold-crimson braid with Triple synergy) */
     int arcAmp = baseR + (triple ? 5 : 2);
     for (int d = 4; d < len - 6; d += 8) {
         int offA = (int)(sinf((float)d * 0.14f - g_time * 36.0f) * arcAmp);
@@ -1758,29 +1913,46 @@ static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int
         int ay0 = horiz ? (oy + offA) : (oy + dirY * d);
         int bx0 = horiz ? (ox + dirX * d) : (ox + offB);
         int by0 = horiz ? (oy + offB) : (oy + dirY * d);
-        fill_rect(ax0 - 1, ay0 - 1, 2, 2, triple ? C_GOLD : COL(255, 196, 150));
-        fill_rect(bx0 - 1, by0 - 1, 2, 2, COL(255, 96, 118));
+        fill_rect(ax0 - 1, ay0 - 1, 2, 2, triple ? C_GOLD : (isBounce ? C_CYAN : COL(255, 196, 150)));
+        fill_rect(bx0 - 1, by0 - 1, 2, 2, isBounce ? C_GREEN : COL(255, 96, 118));
     }
 
-    /* 4. Muzzle vortex ring & flare at player origin */
-    int mR = baseR + 5 + (int)(pulse * 3.0f);
-    blend_circle(ox, oy, mR + 6, 255, 70, 72, 95);
-    ring_circle(ox, oy, mR, triple ? C_GOLD : COL(255, 130, 96));
-    fill_circle(ox, oy, baseR + 1, COL(255, 68, 72));
+    int mzR = baseR + 5 + (int)(pulse * 3.0f);
+    blend_circle(ox, oy, mzR + 6, mR, mG, mB, 95);
+    ring_circle(ox, oy, mzR, isBounce ? C_CYAN : (triple ? C_GOLD : COL(255, 130, 96)));
+    fill_circle(ox, oy, baseR + 1, isBounce ? C_GREEN : COL(255, 68, 72));
     fill_circle(ox, oy, coreR + 2, COL(255, 246, 238));
 
-    /* 5. Fiery wall impact blast & bouncing flare rays */
     int iR = baseR + 8 + (int)(sinf(g_time * 52.0f) * 3.0f);
-    blend_circle(ex, ey, iR + 8, 255, 92, 54, 110);
-    fill_circle(ex, ey, iR - 2, COL(235, 52, 58));
-    fill_circle(ex, ey, baseR + 1, COL(255, 168, 92));
+    blend_circle(ex, ey, iR + 8, mR, mG, mB, 110);
+    fill_circle(ex, ey, iR - 2, isBounce ? COL(66, 210, 112) : COL(235, 52, 58));
+    fill_circle(ex, ey, baseR + 1, isBounce ? C_CYAN : COL(255, 168, 92));
     fill_circle(ex, ey, coreR + 2, COL(255, 250, 240));
     for (int k = 0; k < 4; k++) {
         float a = g_time * 18.0f + (float)k * (PI_F * 0.5f);
         int r1 = iR - 1, r2 = iR + 6 + (int)(pulse * 4.0f);
         draw_line_px(ex + (int)(cosf(a) * r1), ey + (int)(sinf(a) * r1),
-                     ex + (int)(cosf(a) * r2), ey + (int)(sinf(a) * r2), C_GOLD);
+                     ex + (int)(cosf(a) * r2), ey + (int)(sinf(a) * r2), isBounce ? C_GREEN : C_GOLD);
     }
+}
+
+static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int sy, int triple) {
+    draw_laser_segment(px0 + dirX * 8, py0 + dirY * 6, dirX, dirY, sx, sy, triple, 0);
+    if (g_laserHasBounce) {
+        draw_laser_segment(g_laserBounceX + sx, g_laserBounceY + sy,
+                           g_laserBounceDirX, g_laserBounceDirY, sx, sy, triple, 1);
+    }
+}
+
+static void draw_familiar(int fx, int fy) {
+    float bob = sinf(g_time * 6.5f) * 2.5f;
+    int y = fy + (int)bob;
+    blend_circle(fx, y, 11, 92, 225, 240, 72);
+    fill_circle(fx, y, 6, C_VOID);
+    fill_circle(fx, y, 5, COL(82, 198, 226));
+    fill_rect(fx - 3, y - 5, 6, 2, C_GOLD);
+    fill_circle(fx, y, 2, COL(245, 255, 255));
+    fill_rect(fx - 1, y - 7, 2, 2, C_GOLD);
 }
 
 static void draw_ambient_motes(int roomType) {
@@ -1819,6 +1991,30 @@ static void draw_mini_enemy(int x, int y, int kind) {
     fill_rect(x + 1, y - 1, 2, 2, eye);
 }
 
+static void draw_portrait(int x, int y, int who, int sub) {
+    fill_rect(x, y, 30, 30, COL(20, 14, 18));
+    stroke_rect(x, y, 30, 30, g_dlgCol);
+    int cx = x + 15, cy = y + 16;
+    if (who == 0) {
+        draw_player_sprite(cx, cy + 2, sub % 3, 0, 0, 0, 0, 0.0f);
+    } else if (who == 1) {
+        draw_mini_enemy(cx, cy, E_BOSS_GORGOROTH + (sub % 3));
+    } else if (who == 2) {
+        fill_circle(cx, cy, 9, COL(152, 32, 42));
+        draw_line_px(cx - 7, cy - 5, cx - 10, cy - 11, C_BONE);
+        draw_line_px(cx + 7, cy - 5, cx + 10, cy - 11, C_BONE);
+        fill_rect(cx - 4, cy - 2, 3, 2, C_GOLD);
+        fill_rect(cx + 1, cy - 2, 3, 2, C_GOLD);
+        fill_rect(cx - 3, cy + 3, 6, 2, C_VOID);
+    } else {
+        fill_rect(cx - 6, cy - 11, 12, 2, C_GOLD);
+        fill_circle(cx, cy, 9, COL(188, 212, 240));
+        fill_circle(cx, cy + 1, 6, C_BONE);
+        fill_rect(cx - 4, cy - 1, 2, 2, C_SOUL);
+        fill_rect(cx + 2, cy - 1, 2, 2, C_SOUL);
+    }
+}
+
 static void render_menu(void) {
     /* 1. Full 480x272 copyright-free hooded lantern-keeper backdrop */
     blit_menu_bg();
@@ -1847,49 +2043,83 @@ static void render_menu(void) {
     fill_rect(22, 22, 3, 52, C_CYAN);
 
     /* 5. Left-aligned crisp title block */
-    draw_text(32, 22, "CRIPTA DE", 2, C_BONE);
-    draw_text(31, 42, "LAGRIMAS", 3, C_CYAN);
-    fill_rect(32, 68, 192, 1, COL(82, 118, 134));
-    draw_text(32, 74, "EDICION PPSSPP v4.0", 1, C_MUTED);
+    draw_text(32, 18, "CRIPTA DE", 2, C_BONE);
+    draw_text(31, 38, "LAGRIMAS", 3, C_CYAN);
+    fill_rect(32, 64, 192, 1, COL(82, 118, 134));
+    draw_text(32, 69, "EDICION PPSSPP v5.0", 1, C_MUTED);
 
-    /* 6. Vertical selectable MiSide-style menu */
+    /* 6. Vertical selectable MiSide-style menu (5 items) */
     char charItem[40];
     snprintf(charItem, sizeof(charItem), "PERSONAJE: < %s >", CHARS[g_charIdx].name);
-    const char *sndItem = g_audioMuted ? "SONIDO: OFF" : "SONIDO: ON";
-    const char *items[4] = { "JUGAR", charItem, "BESTIARIO Y LOGROS", sndItem };
+    const char *diffItem = g_difficulty ? "DIFICULTAD: < DIFICIL >" : "DIFICULTAD: < NORMAL >";
+    const char *items[5] = { "JUGAR", charItem, diffItem, "BESTIARIO Y LOGROS", "AJUSTES" };
 
-    for (int i = 0; i < 4; i++) {
-        int y = 96 + i * 24;
+    for (int i = 0; i < 5; i++) {
+        int y = 84 + i * 20;
         int sel = (i == g_menuCursor);
         if (sel) {
-            blend_rect(24, y - 4, 226, 18, 42, 118, 138, 155);
-            fill_rect(24, y - 4, 4, 18, C_CYAN);
-            fill_rect(28, y + 13, 222, 1, C_CYAN);
+            blend_rect(24, y - 3, 226, 16, 42, 118, 138, 160);
+            fill_rect(24, y - 3, 4, 16, C_CYAN);
+            fill_rect(28, y + 12, 222, 1, C_CYAN);
             draw_text(34, y + 1, ">", 1, C_GOLD);
             draw_text(44, y + 1, items[i], 1, COL(250, 252, 255));
         } else {
-            blend_rect(24, y - 4, 226, 18, 18, 22, 30, 88);
+            blend_rect(24, y - 3, 226, 16, 18, 22, 30, 88);
             draw_text(40, y + 1, items[i], 1, C_MUTED);
         }
     }
 
-    /* 7. Compact selected-character preview card on lower left */
-    blend_rect(24, 198, 226, 44, 16, 20, 28, 178);
-    stroke_rect(24, 198, 226, 44, COL(68, 92, 108));
-    draw_player_sprite(48, 224, g_charIdx, 0, 0, 0, 0, 0.0f);
-    draw_text(72, 205, CHARS[g_charIdx].tag, 1, C_GOLD);
+    /* 7. Compact selected-character preview card + quote */
+    blend_rect(24, 190, 226, 52, 16, 20, 28, 182);
+    stroke_rect(24, 190, 226, 52, COL(68, 92, 108));
+    draw_player_sprite(48, 218, g_charIdx, 0, 0, 0, 0, 0.0f);
+    draw_text(72, 196, CHARS[g_charIdx].tag, 1, C_GOLD);
     char stats[40];
-    snprintf(stats, sizeof(stats), "HP:%d  DANO:%.1f  B:%d K:%d", CHARS[g_charIdx].maxHp / 2, CHARS[g_charIdx].dmg, CHARS[g_charIdx].bombs, CHARS[g_charIdx].keys);
-    draw_text(72, 217, stats, 1, C_BONE);
+    snprintf(stats, sizeof(stats), "HP:%d DANO:%.1f B:%d K:%d", CHARS[g_charIdx].maxHp / 2, CHARS[g_charIdx].dmg, CHARS[g_charIdx].bombs, CHARS[g_charIdx].keys);
+    draw_text(72, 208, stats, 1, C_BONE);
     char act[40];
-    snprintf(act, sizeof(act), "ACTIVO (L): %s", CHARS[g_charIdx].activeName);
-    draw_text(72, 229, act, 1, C_ORANGE);
+    snprintf(act, sizeof(act), "ACTIVO: %s", CHARS[g_charIdx].activeName);
+    draw_text(72, 219, act, 1, C_ORANGE);
+    draw_text(72, 230, CHAR_QUOTES[g_charIdx], 1, C_CYAN);
 
-    /* 8. Footer record & controls */
+    /* 8. Footer record, seed/fps badge & controls */
     char rec[48];
-    snprintf(rec, sizeof(rec), "RECORD:%d  PISO:%d", g_save.bestScore, g_save.bestFloor);
-    draw_text(24, 249, rec, 1, C_BONE);
-    draw_text(24, 260, "X/START: OK  L: AUDIO", 1, C_CYAN);
+    snprintf(rec, sizeof(rec), "REC:%d P:%d  %dFPS", g_save.bestScore, g_save.bestFloor, g_fps30 ? 30 : 60);
+    draw_text(24, 248, rec, 1, C_BONE);
+    char sd[40];
+    if (g_seedPreset == 0) snprintf(sd, sizeof(sd), "SEED: ALEATORIA");
+    else snprintf(sd, sizeof(sd), "SEED: #%u", (unsigned)SEED_PRESETS[g_seedPreset]);
+    draw_text(24, 260, sd, 1, C_MUTED);
+}
+
+static void render_settings(void) {
+    blit_menu_bg();
+    float pulse = 0.5f + 0.5f * sinf(g_time * 3.1f);
+    blend_circle(401, 227, 46 + (int)(pulse * 10.0f), 88, 224, 240, 26 + (int)(pulse * 18.0f));
+    blend_rect(0, 0, 270, SCREEN_H, 10, 12, 18, 165);
+    fill_rect(22, 22, 3, 28, C_GOLD);
+    draw_text(32, 26, "AJUSTES", 2, C_GOLD);
+    fill_rect(32, 50, 192, 1, COL(92, 118, 134));
+
+    char sBgm[36], sSfx[36], sFps[36], sSeed[36];
+    snprintf(sBgm, sizeof(sBgm), "MUSICA: < %d%% >", (int)g_bgmVol);
+    snprintf(sSfx, sizeof(sSfx), "EFECTOS: < %d%% >", (int)g_sfxVol);
+    snprintf(sFps, sizeof(sFps), "FPS MAX: < %d >", g_fps30 ? 30 : 60);
+    if (g_seedPreset == 0) snprintf(sSeed, sizeof(sSeed), "SEED: < ALEATORIA >");
+    else snprintf(sSeed, sizeof(sSeed), "SEED: < #%u >", (unsigned)SEED_PRESETS[g_seedPreset]);
+    const char *items[5] = { sBgm, sSfx, sFps, sSeed, "VOLVER" };
+
+    for (int i = 0; i < 5; i++) {
+        int y = 74 + i * 26;
+        int sel = (i == g_settingsCursor);
+        blend_rect(24, y - 4, 226, 20, sel ? 42 : 18, sel ? 118 : 22, sel ? 138 : 30, sel ? 165 : 95);
+        if (sel) { fill_rect(24, y - 4, 4, 20, C_GOLD); fill_rect(28, y + 15, 222, 1, C_GOLD); draw_text(34, y + 2, ">", 1, C_GOLD); }
+        draw_text(sel ? 44 : 40, y + 2, items[i], 1, sel ? COL(250, 252, 255) : C_MUTED);
+    }
+
+    draw_text(24, 218, "IZQ/DER: CAMBIAR", 1, C_CYAN);
+    draw_text(24, 232, "L: SILENCIAR TODO", 1, C_MUTED);
+    draw_text(24, 246, "O / START: VOLVER", 1, C_BONE);
 }
 
 static void render_bestiary(void) {
@@ -1918,6 +2148,11 @@ static void render_play(void) {
     Room *rm = &g_rooms[g_curRoom];
     int sx = (g_shake > 0) ? (int)(sinf(g_time * 90.0f) * g_shake) : 0;
     int sy = (g_shake > 0) ? (int)(cosf(g_time * 75.0f) * g_shake) : 0;
+    if (g_transTimer > 0.0f) {
+        float t = g_transTimer / 0.22f;
+        sx += (int)(g_transDirX * t * 34.0f);
+        sy += (int)(g_transDirY * t * 24.0f);
+    }
 
     int bi = (g_floor - 1) % 3;
     int palKey = (rm->type == ROOM_DEVIL) ? 3
@@ -2097,7 +2332,8 @@ static void render_play(void) {
         ring_circle((int)g_px + sx, (int)g_py + sy, 15, C_RED);
     }
 
-    /* Shaded player sprite */
+    /* Shaded player sprite + Farolito familiar */
+    if (g_hasFamiliar) draw_familiar((int)g_famX + sx, (int)g_famY + sy);
     int moving = (fabsf(g_pvx) > 0.1f || fabsf(g_pvy) > 0.1f);
     int shooting = (g_shootCd > 0.0f || g_laserActive);
     draw_player_sprite((int)g_px + sx, (int)g_py + sy, g_charIdx, g_lookX, g_lookY, moving, shooting, g_invuln);
@@ -2165,13 +2401,43 @@ static void render_play(void) {
         if (g_bannerSub[0]) draw_text_center(66, g_bannerSub, 1, C_BONE);
     }
 
+    /* Character / Boss / Pact portrait dialogue card */
+    if (g_dlgTimer > 0.0f && g_state == STATE_PLAY) {
+        blend_rect(86, 222, 308, 38, 16, 12, 16, 224);
+        stroke_rect(86, 222, 308, 38, g_dlgCol);
+        draw_portrait(90, 226, g_dlgWho, g_dlgSub);
+        draw_text(126, 229, g_dlgSpeaker, 1, g_dlgCol);
+        draw_text(126, 242, g_dlgLine, 1, C_BONE);
+    }
+
+    /* Smooth room transition fade & bomb/boss screen flash */
+    if (g_transTimer > 0.0f) {
+        int a = (int)((g_transTimer / 0.22f) * 140.0f);
+        blend_rect(ROOM_X, ROOM_Y, ROOM_W, ROOM_H, 8, 6, 10, a);
+    }
+    if (g_flashAlpha > 0.0f) {
+        int fa = (int)(g_flashAlpha * 160.0f);
+        if (fa > 180) fa = 180;
+        blend_rect(0, 0, SCREEN_W, SCREEN_H,
+            (int)(g_flashCol & 0xFFu), (int)((g_flashCol >> 8) & 0xFFu), (int)((g_flashCol >> 16) & 0xFFu), fa);
+    }
+
+    /* Trapdoor closing ring drop animation */
+    if (g_dropTimer > 0.0f) {
+        float p = 1.0f - (g_dropTimer / 0.55f);
+        int hole = (int)((1.0f - p) * 140.0f);
+        blend_rect(0, 0, SCREEN_W, SCREEN_H, 4, 4, 8, (int)(p * 235.0f));
+        ring_circle(cx, cy - 10, hole > 8 ? hole : 8, C_CYAN);
+        draw_text_center(SCREEN_H / 2 - 4, "BAJANDO...", 2, C_CYAN);
+    }
+
     if (g_state == STATE_PAUSE) {
         blend_rect(0, 0, SCREEN_W, SCREEN_H, 8, 6, 10, 145);
         blend_rect(96, 56, 288, 162, 24, 18, 20, 236);
         stroke_rect(96, 56, 288, 162, C_GOLD);
         draw_text_center(68, "PAUSA", 2, C_GOLD);
         char st[64];
-        snprintf(st, sizeof(st), "DANO:%.1f  VEL:%.1f  %s", effective_dmg(), g_speed, g_audioMuted ? "MUTE" : "SONIDO");
+        snprintf(st, sizeof(st), "DANO:%.1f VEL:%.1f %s", effective_dmg(), g_speed, g_difficulty ? "DIFICIL" : "NORMAL");
         draw_text_center(96, st, 1, C_BONE);
         int rx = 112, ry = 114;
         for (int i = 0; i < REL_COUNT; i++) {
@@ -2191,6 +2457,20 @@ static void render_play(void) {
         draw_text_center(132, st, 1, g_newRecord ? C_GOLD : C_MUTED);
         if (g_newRecord) draw_text_center(148, "!NUEVO RECORD!", 1, C_GOLD);
         draw_text_center(176, "START/X: REINTENTAR  |  SELECT: MENU", 1, C_CYAN);
+    } else if (g_state == STATE_VICTORY) {
+        blend_rect(0, 0, SCREEN_W, SCREEN_H, 12, 16, 26, 185);
+        blend_rect(76, 46, 328, 180, 20, 20, 30, 242);
+        stroke_rect(76, 46, 328, 180, C_GOLD);
+        draw_text_center(62, "!VICTORIA!", 2, C_GOLD);
+        draw_text_center(88, "CRIPTA DE LAGRIMAS SUPERADA", 1, C_CYAN);
+        char st[64];
+        snprintf(st, sizeof(st), "PUNTOS: %d   ENEMIGOS: %d", g_score, g_runKills);
+        draw_text_center(112, st, 1, C_BONE);
+        snprintf(st, sizeof(st), "MODO:%s  SEED:#%u", g_difficulty ? "DIFICIL" : "NORMAL", (unsigned)g_activeSeed);
+        draw_text_center(128, st, 1, C_MUTED);
+        draw_text_center(152, "GRACIAS POR JUGAR!", 1, C_GREEN);
+        draw_text_center(182, "X / START: MODO INFINITO (PISO 4+)", 1, C_GOLD);
+        draw_text_center(200, "SELECT: VOLVER AL MENU", 1, C_CYAN);
     }
 }
 
@@ -2212,32 +2492,57 @@ int main(void) {
         uint32_t pressed = pad.Buttons & ~g_prevBtn;
         g_prevBtn = pad.Buttons;
 
+        g_frameCount++;
         switch (g_state) {
             case STATE_MENU:
                 g_bgmMode = BGM_MENU;
-                g_time += 1.0f / 60.0f;
-                if (pressed & PSP_CTRL_UP)    { g_menuCursor = (g_menuCursor + 3) % 4; sfx_trigger(SFX_UI); }
-                if (pressed & PSP_CTRL_DOWN)  { g_menuCursor = (g_menuCursor + 1) % 4; sfx_trigger(SFX_UI); }
-                if (pressed & PSP_CTRL_LEFT)  { g_charIdx = (g_charIdx + 2) % 3; sfx_trigger(SFX_UI); }
-                if (pressed & PSP_CTRL_RIGHT) { g_charIdx = (g_charIdx + 1) % 3; sfx_trigger(SFX_UI); }
+                g_time += g_fps30 ? (2.0f / 60.0f) : (1.0f / 60.0f);
+                if (pressed & PSP_CTRL_UP)    { g_menuCursor = (g_menuCursor + 4) % 5; sfx_trigger(SFX_UI); }
+                if (pressed & PSP_CTRL_DOWN)  { g_menuCursor = (g_menuCursor + 1) % 5; sfx_trigger(SFX_UI); }
+                if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
+                    int dir = (pressed & PSP_CTRL_RIGHT) ? 1 : -1;
+                    if (g_menuCursor == 2) g_difficulty ^= 1;
+                    else g_charIdx = (g_charIdx + dir + 3) % 3;
+                    sfx_trigger(SFX_UI);
+                }
                 if (pressed & PSP_CTRL_LTRIGGER) { g_audioMuted = !g_audioMuted; sfx_trigger(SFX_UI); }
                 if (pressed & PSP_CTRL_SELECT) { g_state = STATE_BESTIARY; sfx_trigger(SFX_UI); }
                 if (pressed & (PSP_CTRL_START | PSP_CTRL_CROSS)) {
                     if (g_menuCursor == 0) start_game();
                     else if (g_menuCursor == 1) { g_charIdx = (g_charIdx + 1) % 3; sfx_trigger(SFX_UI); }
-                    else if (g_menuCursor == 2) { g_state = STATE_BESTIARY; sfx_trigger(SFX_UI); }
-                    else { g_audioMuted = !g_audioMuted; sfx_trigger(SFX_UI); }
+                    else if (g_menuCursor == 2) { g_difficulty ^= 1; sfx_trigger(SFX_UI); }
+                    else if (g_menuCursor == 3) { g_state = STATE_BESTIARY; sfx_trigger(SFX_UI); }
+                    else { g_state = STATE_SETTINGS; g_settingsCursor = 0; sfx_trigger(SFX_UI); }
                 }
                 render_menu();
                 break;
+            case STATE_SETTINGS:
+                g_bgmMode = BGM_MENU;
+                g_time += g_fps30 ? (2.0f / 60.0f) : (1.0f / 60.0f);
+                if (pressed & PSP_CTRL_UP)    { g_settingsCursor = (g_settingsCursor + 4) % 5; sfx_trigger(SFX_UI); }
+                if (pressed & PSP_CTRL_DOWN)  { g_settingsCursor = (g_settingsCursor + 1) % 5; sfx_trigger(SFX_UI); }
+                if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
+                    int d = (pressed & PSP_CTRL_RIGHT) ? 1 : -1;
+                    if (g_settingsCursor == 0) { int v = (int)g_bgmVol + d * 25; g_bgmVol = v < 0 ? 0 : (v > 100 ? 100 : v); }
+                    else if (g_settingsCursor == 1) { int v = (int)g_sfxVol + d * 25; g_sfxVol = v < 0 ? 0 : (v > 100 ? 100 : v); }
+                    else if (g_settingsCursor == 2) g_fps30 ^= 1;
+                    else if (g_settingsCursor == 3) g_seedPreset = (g_seedPreset + d + 6) % 6;
+                    sfx_trigger(SFX_UI);
+                }
+                if (pressed & PSP_CTRL_LTRIGGER) { g_audioMuted = !g_audioMuted; sfx_trigger(SFX_UI); }
+                if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
+                if ((pressed & PSP_CTRL_CROSS) && g_settingsCursor == 4) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
+                render_settings();
+                break;
             case STATE_BESTIARY:
                 g_bgmMode = BGM_MENU;
-                g_time += 1.0f / 60.0f;
+                g_time += g_fps30 ? (2.0f / 60.0f) : (1.0f / 60.0f);
                 if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SELECT | PSP_CTRL_START)) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
                 render_bestiary();
                 break;
             case STATE_PLAY:
                 update_play(&pad, pressed);
+                if (g_fps30 && g_state == STATE_PLAY) update_play(&pad, 0);
                 render_play();
                 break;
             case STATE_PAUSE:
@@ -2251,7 +2556,17 @@ int main(void) {
                 if (pressed & PSP_CTRL_SELECT) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
                 render_play();
                 break;
+            case STATE_VICTORY:
+                if (pressed & (PSP_CTRL_START | PSP_CTRL_CROSS)) {
+                    g_endless = 1; g_state = STATE_PLAY;
+                    generate_floor(g_floor + 1);
+                    sfx_trigger(SFX_SECRET);
+                }
+                if (pressed & PSP_CTRL_SELECT) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
+                render_play();
+                break;
         }
+        if (g_fps30) sceDisplayWaitVblankStart();
         present_frame();
     }
 
