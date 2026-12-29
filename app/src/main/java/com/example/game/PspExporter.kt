@@ -17,6 +17,8 @@ object PspExporter {
 
     private val entries = listOf(
         "psp/main.c" to "main.c",
+        "psp/font5x7.h" to "font5x7.h",
+        "psp/psp_audio.h" to "psp_audio.h",
         "psp/Makefile" to "Makefile",
         "psp/ICON0.PNG" to "ICON0.PNG",
         "psp/PIC1.PNG" to "PIC1.PNG",

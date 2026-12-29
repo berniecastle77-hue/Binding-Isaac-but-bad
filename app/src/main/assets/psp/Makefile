@@ -8,7 +8,7 @@ ASFLAGS = $(CFLAGS)
 
 LIBDIR =
 LDFLAGS =
-LIBS = -lpspdisplay -lpspctrl -lpspge -lpspuser -lm
+LIBS = -lpspdisplay -lpspctrl -lpspge -lpspaudio -lpspuser -lm
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = Cripta de Lagrimas

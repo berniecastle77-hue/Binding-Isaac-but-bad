@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,7 +17,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Compile EBOOT.PBP
-        run: make clean && make
+        run: |
+          export PATH="/usr/local/pspdev/bin:${PSPDEV:+$PSPDEV/bin:}$PATH"
+          make clean && make
 
       - name: Upload EBOOT.PBP for PPSSPP
         uses: actions/upload-artifact@v4
