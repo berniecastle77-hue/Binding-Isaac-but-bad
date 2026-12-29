@@ -19,6 +19,8 @@ object PspExporter {
         "psp/main.c" to "main.c",
         "psp/font5x7.h" to "font5x7.h",
         "psp/psp_audio.h" to "psp_audio.h",
+        "psp/menu_art.h" to "menu_art.h",
+        "psp/dungeon_art.h" to "dungeon_art.h",
         "psp/Makefile" to "Makefile",
         "psp/ICON0.PNG" to "ICON0.PNG",
         "psp/PIC1.PNG" to "PIC1.PNG",

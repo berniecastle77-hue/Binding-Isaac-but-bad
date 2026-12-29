@@ -3,7 +3,8 @@
 =====================================================
 
 CONTROLES EN PSP / PPSSPP:
-  - Stick analogico / D-Pad: Moverse (en menu: cambiar personaje)
+  - En menu principal: Arriba/Abajo navega, Izq/Der cambia personaje, X/START confirma
+  - Stick analogico / D-Pad: Moverse en mazmorra
   - Triangulo / Circulo / X / Cuadrado: Disparar (4 direcciones)
   - R: Colocar bomba (rompe rocas, vasijas y abre paredes secretas)
   - L: Usar OBJETO ACTIVO (recarga limpiando salas)
@@ -12,7 +13,10 @@ CONTROLES EN PSP / PPSSPP:
   - START: Empezar / Pausa
   - HOME: Salir al menu de PPSSPP
 
-NOVEDADES INCLUIDAS:
+NOVEDADES INCLUIDAS (v4.0):
+  - Menu estilo MiSide con personaje original sin copyright (farol animado)
+  - Mazmorra de piedra pintada con tinte dinamico por piso/sala y polvo flotante
+  - Sprites sombreados con contorno (personajes, enemigos, jefes, puertas e iconos)
   - Musica chiptune dinamica (menu, mazmorra, jefe y salas secretas)
   - Pactos del Diablo y del Angel tras vencer al jefe sin dano rojo
   - Objetos activos: Dado R6 (reroll), Escudo Aura y Libro Furia (x2)

@@ -26,8 +26,10 @@
 
 #include "font5x7.h"
 #include "psp_audio.h"
+#include "menu_art.h"
+#include "dungeon_art.h"
 
-PSP_MODULE_INFO("CriptaDeLagrimas", 0, 3, 0);
+PSP_MODULE_INFO("CriptaDeLagrimas", 0, 4, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 
 #define SCREEN_W 480
@@ -182,7 +184,10 @@ static int g_curBuf = 0;
 
 static SaveData g_save;
 static int g_state = STATE_MENU;
+static int g_menuCursor = 0;
 static int g_charIdx = 0;
+static uint32_t g_dungPalCur[256];
+static int g_cachedPalKey = -1;
 static int g_floor = 1, g_score = 0, g_runKills = 0, g_newRecord = 0;
 static int g_tookRedDmgOnFloor = 0;
 static float g_time = 0.0f;
@@ -1252,44 +1257,524 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
     }
 }
 
+static void blend_rect(int x, int y, int w, int h, int cr, int cg, int cb, int alpha256) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SCREEN_W) w = SCREEN_W - x;
+    if (y + h > SCREEN_H) h = SCREEN_H - y;
+    if (w <= 0 || h <= 0) return;
+    int inv = 256 - alpha256;
+    uint32_t *fb = back_buf();
+    for (int j = y; j < y + h; j++) {
+        uint32_t *row = fb + j * BUF_STRIDE;
+        for (int i = x; i < x + w; i++) {
+            uint32_t dst = row[i];
+            int dr = (int)(dst & 0xFFu);
+            int dg = (int)((dst >> 8) & 0xFFu);
+            int db = (int)((dst >> 16) & 0xFFu);
+            int nr = (dr * inv + cr * alpha256) >> 8;
+            int ng = (dg * inv + cg * alpha256) >> 8;
+            int nb = (db * inv + cb * alpha256) >> 8;
+            row[i] = COL(nr, ng, nb);
+        }
+    }
+}
+
+static void draw_line_px(int x0, int y0, int x1, int y1, uint32_t col) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    uint32_t *fb = back_buf();
+    for (;;) {
+        if (x0 >= 0 && x0 < SCREEN_W && y0 >= 0 && y0 < SCREEN_H) {
+            fb[y0 * BUF_STRIDE + x0] = col;
+        }
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+static void blit_menu_bg(void) {
+    uint32_t *fb = back_buf();
+    for (int y = 0; y < SCREEN_H && y < MENU_H; y++) {
+        uint32_t *row = fb + y * BUF_STRIDE;
+        const uint8_t *src = MENU_PIX + y * MENU_W;
+        for (int x = 0; x < SCREEN_W && x < MENU_W; x++) {
+            row[x] = MENU_PAL[src[x]];
+        }
+    }
+}
+
+static int clamp_byte(int v) {
+    return (v < 0) ? 0 : (v > 255 ? 255 : v);
+}
+
+static void build_dung_pal(int key) {
+    if (key == g_cachedPalKey) return;
+    g_cachedPalKey = key;
+    int mr = 256, mg = 256, mb = 256;
+    int ar = 0, ag = 0, ab = 0;
+    switch (key) {
+        case 0: mr = 276; mg = 248; mb = 224; ar = 6; ag = 2; ab = 0; break;    /* Sótano cálido */
+        case 1: mr = 226; mg = 244; mb = 290; ar = 0; ag = 4; ab = 14; break;   /* Catacumbas frías */
+        case 2: mr = 296; mg = 200; mb = 206; ar = 12; ag = 0; ab = 2; break;   /* Abismo carmesí */
+        case 3: mr = 295; mg = 140; mb = 152; ar = 16; ag = 0; ab = 0; break;   /* Pacto Diablo */
+        case 4: mr = 262; mg = 282; mb = 330; ar = 18; ag = 24; ab = 34; break; /* Pacto Ángel */
+        case 5: mr = 242; mg = 184; mb = 294; ar = 12; ag = 0; ab = 22; break;  /* Maldición */
+        default: break;
+    }
+    for (int i = 0; i < 256; i++) {
+        uint32_t c = DUNG_PAL[i];
+        int r = (int)(c & 0xFFu);
+        int g = (int)((c >> 8) & 0xFFu);
+        int b = (int)((c >> 16) & 0xFFu);
+        r = clamp_byte((r * mr >> 8) + ar);
+        g = clamp_byte((g * mg >> 8) + ag);
+        b = clamp_byte((b * mb >> 8) + ab);
+        g_dungPalCur[i] = COL(r, g, b);
+    }
+}
+
+static void blit_dungeon_bg(int ox, int oy, int palKey) {
+    build_dung_pal(palKey);
+    uint32_t *fb = back_buf();
+    int y0 = (oy < 0) ? -oy : 0;
+    int y1 = (oy + DUNG_H > SCREEN_H) ? (SCREEN_H - oy) : DUNG_H;
+    int x0 = (ox < 0) ? -ox : 0;
+    int x1 = (ox + DUNG_W > SCREEN_W) ? (SCREEN_W - ox) : DUNG_W;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = fb + (oy + y) * BUF_STRIDE;
+        const uint8_t *src = DUNG_PIX + y * DUNG_W;
+        for (int x = x0; x < x1; x++) {
+            row[ox + x] = g_dungPalCur[src[x]];
+        }
+    }
+}
+
+static void draw_heart_icon(int cx, int cy, int mode, uint32_t fullCol, uint32_t emptyCol) {
+    /* mode: 2=full, 1=half, 0=empty (2-pass so fill never gets overwritten by outline) */
+    static const uint8_t H[7] = { 0x36, 0x7F, 0x7F, 0x7F, 0x3E, 0x1C, 0x08 };
+    for (int r = 0; r < 7; r++) {
+        for (int c = 0; c < 7; c++) {
+            if (H[r] & (0x40 >> c)) {
+                int px = cx - 3 + c, py = cy - 3 + r;
+                fill_rect(px - 1, py, 3, 1, COL(12, 8, 8));
+                fill_rect(px, py - 1, 1, 3, COL(12, 8, 8));
+            }
+        }
+    }
+    for (int r = 0; r < 7; r++) {
+        for (int c = 0; c < 7; c++) {
+            if (H[r] & (0x40 >> c)) {
+                int px = cx - 3 + c, py = cy - 3 + r;
+                uint32_t col = (mode == 2 || (mode == 1 && c < 4)) ? fullCol : emptyCol;
+                fill_rect(px, py, 1, 1, col);
+            }
+        }
+    }
+    if (mode > 0) fill_rect(cx - 2, cy - 2, 1, 1, COL(255, 224, 228));
+}
+
+static void draw_player_sprite(int px0, int py0, int charIdx, int lx, int ly, int moving, int shooting, float invuln) {
+    int skipBlink = (invuln > 0.0f) && (((int)(invuln * 20.0f)) % 2 == 0);
+    if (skipBlink) return;
+
+    uint32_t cloakDark = (charIdx == 0) ? COL(60, 56, 66) : (charIdx == 1) ? COL(44, 66, 84) : COL(92, 42, 40);
+    uint32_t cloakMid  = (charIdx == 0) ? COL(92, 86, 98) : (charIdx == 1) ? COL(70, 102, 126) : COL(136, 62, 54);
+    uint32_t claspCol  = (charIdx == 0) ? C_CYAN : (charIdx == 1) ? C_SOUL : C_GOLD;
+    uint32_t skinCol   = CHARS[charIdx].bodyCol;
+    uint32_t hairCol   = (charIdx == 0) ? COL(228, 226, 232) : (charIdx == 1) ? COL(166, 208, 230) : COL(110, 74, 58);
+
+    int bob = moving ? (int)(sinf(g_time * 18.0f) * 1.5f) : (int)(sinf(g_time * 3.5f) * 0.8f);
+    int foot = moving ? (int)(sinf(g_time * 18.0f) * 3.0f) : 0;
+
+    /* Ground contact shadow */
+    blend_circle(px0, py0 + 10, 10, 8, 6, 8, 120);
+
+    /* Boots */
+    fill_rect(px0 - 6, py0 + 6 + foot, 4, 4, COL(26, 20, 22));
+    fill_rect(px0 + 2, py0 + 6 - foot, 4, 4, COL(26, 20, 22));
+
+    /* Hooded cloak torso */
+    fill_circle(px0, py0 + 3 + bob, 9, COL(14, 10, 12));
+    fill_circle(px0, py0 + 3 + bob, 8, cloakDark);
+    fill_rect(px0 - 6, py0 + 1 + bob, 12, 8, cloakMid);
+    fill_rect(px0 - 5, py0 + 2 + bob, 4, 6, cloakDark);
+    fill_circle(px0, py0 + 1 + bob, 2, claspCol);
+
+    /* Hood + head outline */
+    fill_circle(px0, py0 - 5 + bob, 11, COL(12, 10, 14));
+    fill_circle(px0, py0 - 5 + bob, 10, cloakDark);
+    fill_circle(px0, py0 - 4 + bob, 8, skinCol);
+
+    /* Hair bangs & top highlight */
+    fill_rect(px0 - 7, py0 - 11 + bob, 14, 4, hairCol);
+    fill_rect(px0 - 6, py0 - 9 + bob, 3, 4, hairCol);
+    fill_rect(px0 + 3, py0 - 9 + bob, 3, 4, hairCol);
+    fill_rect(px0 - 3, py0 - 11 + bob, 6, 2, COL(248, 248, 252));
+
+    /* Eyes tracking aim direction + blink */
+    int blink = ((int)(g_time * 0.45f * 10.0f) % 28 == 0);
+    int exL = px0 - 3 + lx;
+    int exR = px0 + 3 + lx;
+    int ey = py0 - 4 + ly + bob;
+    if (blink) {
+        fill_rect(exL - 1, ey, 3, 1, C_VOID);
+        fill_rect(exR - 1, ey, 3, 1, C_VOID);
+    } else {
+        fill_rect(exL - 1, ey - 1, 3, 4, C_VOID);
+        fill_rect(exR - 1, ey - 1, 3, 4, C_VOID);
+        fill_rect(exL, ey, 2, 2, CHARS[charIdx].eyeCol);
+        fill_rect(exR, ey, 2, 2, CHARS[charIdx].eyeCol);
+        fill_rect(exL, ey - 1, 1, 1, COL(255, 255, 255));
+        fill_rect(exR, ey - 1, 1, 1, COL(255, 255, 255));
+    }
+
+    /* Cyan tear shimmer when firing */
+    if (shooting) {
+        fill_rect(exL, ey + 3, 1, 3, C_CYAN);
+        fill_rect(exR, ey + 3, 1, 3, C_CYAN);
+    }
+}
+
+static void draw_enemy_sprite(const Enemy *en, int ex, int ey) {
+    int flash = (en->flash > 0.0f);
+    int r = en->r;
+    blend_circle(ex, ey + r - 1, r + 1, 8, 6, 8, 105);
+
+    if (flash) {
+        fill_circle(ex, ey, r, COL(255, 255, 255));
+        return;
+    }
+
+    switch (en->kind) {
+        case E_FLY: {
+            int wing = (int)(sinf(g_time * 36.0f + en->x) * 3.0f);
+            fill_circle(ex - r + 1, ey - 3 + wing, 4, COL(200, 214, 224));
+            fill_circle(ex + r - 1, ey - 3 - wing, 4, COL(200, 214, 224));
+            fill_circle(ex, ey, r, COL(12, 10, 12));
+            fill_circle(ex, ey, r - 1, COL(62, 48, 56));
+            fill_rect(ex - 3, ey - 2, 2, 2, C_RED);
+            fill_rect(ex + 1, ey - 2, 2, 2, C_RED);
+            fill_rect(ex - 2, ey - 4, 3, 1, COL(132, 114, 126));
+            break;
+        }
+        case E_HOPPER: {
+            int sq = (int)(sinf(g_time * 10.0f + en->x * 0.2f) * 2.0f);
+            fill_rect(ex - 6, ey + r - 4, 4, 4, COL(110, 56, 44));
+            fill_rect(ex + 2, ey + r - 4, 4, 4, COL(110, 56, 44));
+            fill_circle(ex, ey + sq, r + 1, COL(14, 8, 8));
+            fill_circle(ex, ey + sq, r - 1, COL(188, 108, 80));
+            fill_circle(ex - 2, ey - 3 + sq, r / 2, COL(220, 146, 114));
+            fill_rect(ex - 4, ey - 2 + sq, 3, 2, C_VOID);
+            fill_rect(ex + 2, ey - 2 + sq, 3, 2, C_VOID);
+            fill_rect(ex - 3, ey - 2 + sq, 1, 1, C_GOLD);
+            fill_rect(ex + 3, ey - 2 + sq, 1, 1, C_GOLD);
+            break;
+        }
+        case E_SPITTER: {
+            int bob = (int)(sinf(g_time * 6.0f + en->y) * 2.0f);
+            fill_circle(ex, ey + bob, r + 1, COL(16, 14, 20));
+            fill_circle(ex, ey + bob, r - 1, COL(206, 194, 178));
+            fill_rect(ex - r + 2, ey + 2 + bob, (r - 2) * 2, 5, COL(170, 158, 144));
+            fill_rect(ex - 4, ey - 3 + bob, 3, 3, C_VOID);
+            fill_rect(ex + 1, ey - 3 + bob, 3, 3, C_VOID);
+            fill_rect(ex - 2, ey + 2 + bob, 4, 3, COL(46, 20, 26));
+            fill_rect(ex - 1, ey + 3 + bob, 2, 1, C_PURPLE);
+            break;
+        }
+        case E_CHARGER: {
+            fill_circle(ex, ey, r + 1, COL(16, 6, 8));
+            fill_circle(ex, ey, r - 1, COL(168, 42, 52));
+            draw_line_px(ex - r, ey - 4, ex - r - 4, ey - r + 1, C_BONE);
+            draw_line_px(ex + r, ey - 4, ex + r + 4, ey - r + 1, C_BONE);
+            fill_circle(ex - 3, ey - 3, r / 3, COL(218, 72, 82));
+            fill_rect(ex - 5, ey - 2, 3, 3, C_GOLD);
+            fill_rect(ex + 2, ey - 2, 3, 3, C_GOLD);
+            fill_rect(ex - 4, ey + 4, 8, 2, C_VOID);
+            break;
+        }
+        case E_ORBITER: {
+            float a = g_time * 4.0f;
+            blend_circle(ex, ey, r + 5, 160, 110, 255, 65);
+            fill_circle(ex, ey, r + 1, COL(18, 10, 28));
+            fill_circle(ex, ey, r - 1, COL(106, 70, 168));
+            fill_circle(ex, ey, r / 2, C_BONE);
+            fill_circle(ex, ey, r / 4 + 1, C_PURPLE);
+            fill_circle(ex + (int)(cosf(a) * (r + 5)), ey + (int)(sinf(a) * (r + 5)), 2, C_CYAN);
+            fill_circle(ex - (int)(cosf(a) * (r + 5)), ey - (int)(sinf(a) * (r + 5)), 2, C_CYAN);
+            break;
+        }
+        case E_BOSS_GORGOROTH: {
+            if (en->phase2) blend_circle(ex, ey, r + 10, 240, 50, 40, 75);
+            fill_circle(ex, ey, r + 2, COL(14, 6, 8));
+            fill_circle(ex, ey, r, en->phase2 ? COL(184, 52, 46) : COL(144, 38, 48));
+            fill_circle(ex - 6, ey - 7, r / 2, COL(194, 72, 74));
+            /* Curved horns */
+            for (int i = 0; i < 10; i++) {
+                fill_circle(ex - r + 4 - i / 2, ey - r + 8 - i, 4 - i / 4, C_BONE);
+                fill_circle(ex + r - 4 + i / 2, ey - r + 8 - i, 4 - i / 4, C_BONE);
+            }
+            /* Fierce eyes + tusks */
+            fill_rect(ex - 11, ey - 5, 7, 5, C_VOID);
+            fill_rect(ex + 4, ey - 5, 7, 5, C_VOID);
+            fill_rect(ex - 9, ey - 4, 4, 3, en->phase2 ? C_GOLD : C_RED);
+            fill_rect(ex + 5, ey - 4, 4, 3, en->phase2 ? C_GOLD : C_RED);
+            fill_rect(ex - 10, ey + 6, 20, 6, C_VOID);
+            fill_rect(ex - 9, ey + 6, 3, 4, C_BONE);
+            fill_rect(ex + 6, ey + 6, 3, 4, C_BONE);
+            draw_line_px(ex - 3, ey - 14, ex + 5, ey - 6, COL(74, 18, 22));
+            break;
+        }
+        case E_BOSS_OSARIO: {
+            if (en->phase2) blend_circle(ex, ey, r + 10, 240, 180, 70, 70);
+            fill_circle(ex, ey, r + 2, COL(16, 12, 12));
+            fill_circle(ex, ey, r, C_BONE);
+            fill_rect(ex - 11, ey + r - 6, 22, 8, COL(210, 198, 178));
+            /* Golden Crown */
+            fill_rect(ex - 13, ey - r - 2, 26, 6, C_GOLD);
+            fill_rect(ex - 13, ey - r - 7, 5, 6, C_GOLD);
+            fill_rect(ex - 2,  ey - r - 9, 5, 8, C_GOLD);
+            fill_rect(ex + 8,  ey - r - 7, 5, 6, C_GOLD);
+            fill_rect(ex - 1,  ey - r - 1, 3, 3, C_RED);
+            /* Sockets */
+            fill_circle(ex - 7, ey - 2, 5, C_VOID);
+            fill_circle(ex + 7, ey - 2, 5, C_VOID);
+            fill_circle(ex - 7, ey - 2, 2, en->phase2 ? C_RED : C_CYAN);
+            fill_circle(ex + 7, ey - 2, 2, en->phase2 ? C_RED : C_CYAN);
+            fill_rect(ex - 2, ey + 3, 4, 4, C_VOID);
+            for (int t = -8; t <= 8; t += 4) fill_rect(ex + t, ey + 9, 2, 5, C_VOID);
+            break;
+        }
+        default: { /* E_BOSS_ESPECTRO */
+            int sway = (int)(sinf(g_time * 5.0f) * 3.0f);
+            blend_circle(ex, ey, r + 12, en->phase2 ? 220 : 120, en->phase2 ? 90 : 70, 230, 70);
+            fill_circle(ex, ey - 2, r + 2, COL(12, 8, 18));
+            fill_circle(ex, ey - 2, r, COL(48, 32, 74));
+            for (int t = -14; t <= 14; t += 7) {
+                fill_circle(ex + t + sway / 2, ey + r - 3 + (t % 2) * 3, 6, COL(38, 24, 62));
+            }
+            fill_circle(ex, ey - 2, r - 6, COL(18, 12, 28));
+            fill_rect(ex - 8, ey - 5, 5, 4, en->phase2 ? C_ORANGE : C_CYAN);
+            fill_rect(ex + 3, ey - 5, 5, 4, en->phase2 ? C_ORANGE : C_CYAN);
+            fill_rect(ex - 7, ey - 4, 2, 2, COL(255, 255, 255));
+            fill_rect(ex + 4, ey - 4, 2, 2, COL(255, 255, 255));
+            break;
+        }
+    }
+}
+
+static void draw_door_ornate(int d, int rx, int ry, int rw, int rh, int isLocked, int isCurse, int isCleared) {
+    /* Stone frame */
+    fill_rect(rx - 1, ry - 1, rw + 2, rh + 2, COL(14, 10, 10));
+    fill_rect(rx, ry, rw, rh, COL(74, 64, 60));
+    if (d < 2) {
+        fill_rect(rx + 4, ry, rw - 8, rh, isCleared ? COL(12, 9, 10) : COL(42, 16, 20));
+        if (!isCleared) {
+            for (int x = rx + 8; x < rx + rw - 6; x += 6) fill_rect(x, ry, 2, rh, COL(160, 146, 138));
+        }
+    } else {
+        fill_rect(rx, ry + 4, rw, rh - 8, isCleared ? COL(12, 9, 10) : COL(42, 16, 20));
+        if (!isCleared) {
+            for (int y = ry + 8; y < ry + rh - 6; y += 6) fill_rect(rx, y, rw, 2, COL(160, 146, 138));
+        }
+    }
+    if (isCurse) stroke_rect(rx, ry, rw, rh, C_PURPLE);
+    if (isLocked) {
+        int lx = rx + rw / 2, ly = ry + rh / 2;
+        fill_rect(lx - 5, ly - 3, 10, 8, C_GOLD);
+        stroke_rect(lx - 5, ly - 3, 10, 8, COL(34, 20, 10));
+        fill_rect(lx - 3, ly - 7, 6, 4, COL(210, 180, 96));
+        fill_rect(lx - 1, ly, 2, 3, C_VOID);
+    }
+}
+
+static void draw_obstacle_shaded(int ox, int oy, int kind) {
+    blend_circle(ox, oy + 7, 11, 8, 6, 6, 105);
+    if (kind == OBS_ROCK) {
+        fill_rect(ox - 11, oy - 10, 22, 20, COL(14, 10, 10));
+        fill_rect(ox - 10, oy - 9, 20, 18, COL(86, 78, 74));
+        fill_rect(ox - 9, oy - 8, 16, 12, COL(116, 106, 98));
+        fill_rect(ox - 8, oy - 8, 10, 5, COL(146, 136, 128));
+        draw_line_px(ox - 4, oy - 2, ox + 2, oy + 3, COL(40, 34, 32));
+        draw_line_px(ox + 2, oy + 3, ox + 6, oy + 1, COL(40, 34, 32));
+        fill_rect(ox - 8, oy + 5, 4, 2, COL(62, 86, 56));
+    } else {
+        fill_circle(ox, oy, 10, COL(16, 10, 8));
+        fill_circle(ox, oy, 9, COL(148, 92, 58));
+        fill_circle(ox - 3, oy - 2, 5, COL(188, 124, 82));
+        fill_rect(ox - 6, oy - 8, 12, 3, COL(168, 108, 68));
+        fill_circle(ox, oy - 5, 4, COL(46, 26, 18));
+    }
+}
+
+static void draw_pickup_icon(int px0, int py0, int kind) {
+    blend_circle(px0, py0 + 6, 6, 8, 6, 6, 85);
+    switch (kind) {
+        case PK_COIN:
+            fill_circle(px0, py0, 6, COL(20, 14, 6));
+            fill_circle(px0, py0, 5, C_GOLD);
+            fill_circle(px0 - 1, py0 - 1, 2, COL(255, 240, 168));
+            fill_rect(px0, py0 - 2, 1, 5, COL(170, 112, 24));
+            break;
+        case PK_HEART:
+            draw_heart_icon(px0, py0, 2, C_RED, COL(60, 20, 24));
+            break;
+        case PK_SOUL:
+            draw_heart_icon(px0, py0, 2, C_SOUL, COL(24, 36, 60));
+            break;
+        case PK_BOMB:
+            fill_circle(px0, py0 + 1, 6, COL(16, 14, 18));
+            fill_circle(px0, py0 + 1, 5, COL(48, 52, 62));
+            fill_rect(px0 - 3, py0 - 2, 2, 2, COL(142, 154, 172));
+            draw_line_px(px0 + 2, py0 - 4, px0 + 5, py0 - 6, C_BONE);
+            fill_circle(px0 + 5, py0 - 6, 2, ((int)(g_time * 16) % 2 == 0) ? C_GOLD : C_ORANGE);
+            break;
+        case PK_KEY:
+            fill_circle(px0 - 3, py0, 4, COL(24, 18, 12));
+            fill_circle(px0 - 3, py0, 3, C_GOLD);
+            fill_circle(px0 - 3, py0, 1, C_VOID);
+            fill_rect(px0, py0 - 1, 7, 3, C_GOLD);
+            fill_rect(px0 + 4, py0 + 2, 2, 3, C_GOLD);
+            break;
+        case PK_CARD:
+            fill_rect(px0 - 5, py0 - 7, 10, 14, C_VOID);
+            fill_rect(px0 - 4, py0 - 6, 8, 12, C_BONE);
+            fill_rect(px0 - 3, py0 - 5, 6, 10, COL(136, 64, 124));
+            fill_rect(px0 - 1, py0 - 1, 2, 2, C_GOLD);
+            break;
+        default: /* PK_PILL */
+            fill_rect(px0 - 5, py0 - 3, 10, 6, C_VOID);
+            fill_rect(px0 - 4, py0 - 2, 4, 4, C_PINK);
+            fill_rect(px0, py0 - 2, 4, 4, C_BONE);
+            break;
+    }
+}
+
+static void draw_slot_machine(int mx, int my) {
+    blend_circle(mx, my + 16, 16, 8, 6, 6, 110);
+    fill_rect(mx - 15, my - 19, 30, 36, C_VOID);
+    fill_rect(mx - 14, my - 18, 28, 34, COL(142, 30, 38));
+    stroke_rect(mx - 14, my - 18, 28, 34, C_GOLD);
+    fill_rect(mx - 10, my - 13, 20, 11, COL(24, 18, 18));
+    fill_rect(mx - 9, my - 12, 18, 9, C_BONE);
+    draw_text_raw(mx - 8, my - 11, "777", 1, C_RED);
+    fill_rect(mx + 14, my - 10, 4, 2, C_GOLD);
+    fill_rect(mx + 17, my - 14, 2, 6, C_MUTED);
+    fill_circle(mx + 18, my - 15, 2, C_RED);
+    fill_rect(mx - 6, my + 6, 12, 4, COL(40, 26, 26));
+    draw_text(mx - 6, my + 19, "1$", 1, C_GOLD);
+}
+
+static void draw_ambient_motes(int roomType) {
+    int cr = 220, cg = 235, cb = 255;
+    if (roomType == ROOM_DEVIL)      { cr = 255; cg = 110; cb = 90; }
+    else if (roomType == ROOM_ANGEL) { cr = 210; cg = 236; cb = 255; }
+    else if (roomType == ROOM_CURSE) { cr = 210; cg = 140; cb = 255; }
+    else                             { cr = 255; cg = 214; cb = 156; }
+    for (int i = 0; i < 10; i++) {
+        float ph = (float)i * 1.9f;
+        int mx = ROOM_X + 24 + (int)(fmodf(ph * 73.0f + g_time * (5.0f + (i % 3) * 2.5f), (float)(ROOM_W - 48)));
+        int my = ROOM_Y + 24 + (int)(fmodf(ph * 47.0f + sinf(g_time * 1.1f + ph) * 18.0f + 240.0f, (float)(ROOM_H - 48)));
+        blend_circle(mx, my, (i % 3 == 0) ? 2 : 1, cr, cg, cb, 70);
+    }
+}
+
 static void draw_mini_enemy(int x, int y, int kind) {
-    uint32_t col = (kind == E_FLY) ? COL(56, 44, 48) : (kind == E_HOPPER) ? COL(185, 112, 82)
-        : (kind == E_SPITTER) ? COL(200, 178, 160) : (kind == E_CHARGER) ? COL(158, 43, 55)
-        : (kind == E_ORBITER) ? COL(96, 68, 138) : (kind == E_BOSS_GORGOROTH) ? COL(148, 40, 50)
-        : (kind == E_BOSS_OSARIO) ? C_BONE : COL(45, 28, 65);
-    fill_circle(x, y, 6, col); fill_circle(x - 2, y - 1, 1, C_GOLD); fill_circle(x + 2, y - 1, 1, C_GOLD);
+    uint32_t col = (kind == E_FLY) ? COL(62, 48, 56) : (kind == E_HOPPER) ? COL(188, 108, 80)
+        : (kind == E_SPITTER) ? COL(206, 194, 178) : (kind == E_CHARGER) ? COL(168, 42, 52)
+        : (kind == E_ORBITER) ? COL(106, 70, 168) : (kind == E_BOSS_GORGOROTH) ? COL(144, 38, 48)
+        : (kind == E_BOSS_OSARIO) ? C_BONE : COL(48, 32, 74);
+    if (kind == E_FLY) {
+        fill_circle(x - 5, y - 2, 3, COL(200, 214, 224));
+        fill_circle(x + 5, y - 2, 3, COL(200, 214, 224));
+    }
+    fill_circle(x, y, 6, COL(14, 10, 12));
+    fill_circle(x, y, 5, col);
+    if (kind == E_CHARGER || kind == E_BOSS_GORGOROTH) {
+        draw_line_px(x - 5, y - 3, x - 7, y - 6, C_BONE);
+        draw_line_px(x + 5, y - 3, x + 7, y - 6, C_BONE);
+    } else if (kind == E_BOSS_OSARIO) {
+        fill_rect(x - 5, y - 6, 10, 3, C_GOLD);
+    }
+    uint32_t eye = (kind == E_FLY) ? C_RED : (kind == E_BOSS_ESPECTRO) ? C_CYAN : C_GOLD;
+    fill_rect(x - 3, y - 1, 2, 2, eye);
+    fill_rect(x + 1, y - 1, 2, 2, eye);
 }
 
 static void render_menu(void) {
-    clear_screen(C_VOID);
-    stroke_rect(12, 10, SCREEN_W - 24, SCREEN_H - 20, C_BORDER);
-    draw_text_center(20, "CRIPTA DE LAGRIMAS", 3, C_BONE);
-    draw_text_center(46, "EDICION PPSSPP - ELIGE PERSONAJE", 1, C_GOLD);
+    /* 1. Full 480x272 copyright-free hooded lantern-keeper backdrop */
+    blit_menu_bg();
 
-    for (int i = 0; i < 3; i++) {
-        int cw = 134, ch = 128, cx = 24 + i * 149, cy = 66, sel = (i == g_charIdx);
-        fill_rect(cx, cy, cw, ch, sel ? C_PANEL2 : C_PANEL);
-        stroke_rect(cx, cy, cw, ch, sel ? C_CYAN : C_BORDER);
-        if (sel) stroke_rect(cx - 1, cy - 1, cw + 2, ch + 2, C_CYAN);
-        int sx = cx + cw / 2, sy = cy + 28;
-        fill_circle(sx, sy, 13, CHARS[i].bodyCol);
-        fill_circle(sx - 5, sy - 2, 4, C_VOID); fill_circle(sx + 5, sy - 2, 4, C_VOID);
-        fill_circle(sx - 5, sy - 1, 2, CHARS[i].eyeCol); fill_circle(sx + 5, sy - 1, 2, CHARS[i].eyeCol);
-        draw_text(cx + 8, cy + 50, CHARS[i].name, 1, sel ? C_CYAN : C_BONE);
-        draw_text(cx + 8, cy + 62, CHARS[i].tag, 1, C_GOLD);
-        draw_text(cx + 8, cy + 78, CHARS[i].activeName, 1, C_ORANGE);
-        char b[32];
-        snprintf(b, sizeof(b), "HP:%d  DANO:%.1f", CHARS[i].maxHp / 2, CHARS[i].dmg);
-        draw_text(cx + 8, cy + 94, b, 1, C_MUTED);
-        snprintf(b, sizeof(b), "B:%d  K:%d", CHARS[i].bombs, CHARS[i].keys);
-        draw_text(cx + 8, cy + 106, b, 1, C_MUTED);
+    /* 2. Animated lantern glow, clasp shimmer, and distant candle halos */
+    float pulse = 0.5f + 0.5f * sinf(g_time * 3.1f);
+    blend_circle(401, 227, 46 + (int)(pulse * 10.0f), 88, 224, 240, 26 + (int)(pulse * 18.0f));
+    blend_circle(401, 227, 22 + (int)(pulse * 4.0f), 150, 246, 255, 42 + (int)(pulse * 22.0f));
+    blend_circle(412, 151, 8, 92, 225, 230, 38 + (int)(pulse * 24.0f));
+    blend_circle(182, 139, 14 + (int)(sinf(g_time * 8.0f) * 2.0f), 255, 175, 80, 24);
+    blend_circle(282, 136, 12 + (int)(cosf(g_time * 9.0f) * 2.0f), 255, 175, 80, 24);
+
+    /* 3. Floating glowing dust motes */
+    for (int i = 0; i < 14; i++) {
+        float ph = (float)i * 1.37f;
+        int dx = (i < 8)
+            ? (308 + (int)(fmodf(ph * 53.0f + sinf(g_time * 0.9f + ph) * 18.0f + 160.0f, 156.0f)))
+            : (140 + (int)(fmodf(ph * 67.0f + sinf(g_time * 0.7f + ph) * 22.0f + 220.0f, 220.0f)));
+        int dy = 268 - (int)(fmodf(g_time * (10.0f + (i % 4) * 4.0f) + ph * 41.0f, 256.0f));
+        if (i < 8) blend_circle(dx, dy, (i % 2 == 0) ? 2 : 1, 108, 235, 248, 120);
+        else       blend_circle(dx, dy, 1, 255, 198, 122, 85);
     }
 
-    char rec[64];
-    snprintf(rec, sizeof(rec), "RECORD: %d   |   PISO MAX: %d   |   %s", g_save.bestScore, g_save.bestFloor, g_audioMuted ? "MUTE" : "SONIDO");
-    draw_text_center(208, rec, 1, C_BONE);
-    draw_text_center(226, "START/X: JUGAR   |   SELECT: BESTIARIO", 1, C_CYAN);
-    draw_text_center(242, "<-/-> PERSONAJE   |   L: AUDIO ON/OFF", 1, C_MUTED);
+    /* 4. MiSide-inspired subtle left dark scrim so typography pops sharply */
+    blend_rect(0, 0, 266, SCREEN_H, 10, 12, 18, 128);
+    fill_rect(22, 22, 3, 52, C_CYAN);
+
+    /* 5. Left-aligned crisp title block */
+    draw_text(32, 22, "CRIPTA DE", 2, C_BONE);
+    draw_text(31, 42, "LAGRIMAS", 3, C_CYAN);
+    fill_rect(32, 68, 192, 1, COL(82, 118, 134));
+    draw_text(32, 74, "EDICION PPSSPP v4.0", 1, C_MUTED);
+
+    /* 6. Vertical selectable MiSide-style menu */
+    char charItem[40];
+    snprintf(charItem, sizeof(charItem), "PERSONAJE: < %s >", CHARS[g_charIdx].name);
+    const char *sndItem = g_audioMuted ? "SONIDO: OFF" : "SONIDO: ON";
+    const char *items[4] = { "JUGAR", charItem, "BESTIARIO Y LOGROS", sndItem };
+
+    for (int i = 0; i < 4; i++) {
+        int y = 96 + i * 24;
+        int sel = (i == g_menuCursor);
+        if (sel) {
+            blend_rect(24, y - 4, 226, 18, 42, 118, 138, 155);
+            fill_rect(24, y - 4, 4, 18, C_CYAN);
+            fill_rect(28, y + 13, 222, 1, C_CYAN);
+            draw_text(34, y + 1, ">", 1, C_GOLD);
+            draw_text(44, y + 1, items[i], 1, COL(250, 252, 255));
+        } else {
+            blend_rect(24, y - 4, 226, 18, 18, 22, 30, 88);
+            draw_text(40, y + 1, items[i], 1, C_MUTED);
+        }
+    }
+
+    /* 7. Compact selected-character preview card on lower left */
+    blend_rect(24, 198, 226, 44, 16, 20, 28, 178);
+    stroke_rect(24, 198, 226, 44, COL(68, 92, 108));
+    draw_player_sprite(48, 224, g_charIdx, 0, 0, 0, 0, 0.0f);
+    draw_text(72, 205, CHARS[g_charIdx].tag, 1, C_GOLD);
+    char stats[40];
+    snprintf(stats, sizeof(stats), "HP:%d  DANO:%.1f  B:%d K:%d", CHARS[g_charIdx].maxHp / 2, CHARS[g_charIdx].dmg, CHARS[g_charIdx].bombs, CHARS[g_charIdx].keys);
+    draw_text(72, 217, stats, 1, C_BONE);
+    char act[40];
+    snprintf(act, sizeof(act), "ACTIVO (L): %s", CHARS[g_charIdx].activeName);
+    draw_text(72, 229, act, 1, C_ORANGE);
+
+    /* 8. Footer record & controls */
+    char rec[48];
+    snprintf(rec, sizeof(rec), "RECORD:%d  PISO:%d", g_save.bestScore, g_save.bestFloor);
+    draw_text(24, 249, rec, 1, C_BONE);
+    draw_text(24, 260, "X/START: OK  L: AUDIO", 1, C_CYAN);
 }
 
 static void render_bestiary(void) {
@@ -1299,7 +1784,7 @@ static void render_bestiary(void) {
     draw_text(22, 42, "ENEMIGOS:", 1, C_CYAN);
     for (int i = 0; i < 8; i++) {
         int y = 58 + i * 21, k = g_save.kills[i];
-        draw_mini_enemy(30, y + 3, i);
+        draw_mini_enemy(30, y + 4, i);
         char l[48]; snprintf(l, sizeof(l), "%s: %d", k > 0 ? ENEMY_NAMES[i] : "???", k);
         draw_text(44, y, l, 1, k > 0 ? C_BONE : C_MUTED);
     }
@@ -1314,160 +1799,168 @@ static void render_bestiary(void) {
 }
 
 static void render_play(void) {
-    clear_screen(C_VOID);
+    clear_screen(COL(10, 8, 9));
     Room *rm = &g_rooms[g_curRoom];
     int sx = (g_shake > 0) ? (int)(sinf(g_time * 90.0f) * g_shake) : 0;
     int sy = (g_shake > 0) ? (int)(cosf(g_time * 75.0f) * g_shake) : 0;
 
     int bi = (g_floor - 1) % 3;
-    uint32_t wCol = (rm->type == ROOM_DEVIL) ? COL(96, 22, 32) : (rm->type == ROOM_ANGEL) ? COL(110, 128, 160)
-        : (rm->type == ROOM_CURSE) ? COL(74, 34, 88) : (bi == 0) ? COL(88, 68, 56) : (bi == 1) ? COL(74, 78, 92) : COL(92, 54, 62);
-    uint32_t fA = (rm->type == ROOM_DEVIL) ? COL(44, 16, 20) : (rm->type == ROOM_ANGEL) ? COL(48, 58, 76)
-        : (bi == 0) ? COL(62, 48, 40) : (bi == 1) ? COL(50, 52, 62) : COL(60, 38, 44);
-    uint32_t fB = (rm->type == ROOM_DEVIL) ? COL(38, 12, 16) : (rm->type == ROOM_ANGEL) ? COL(42, 52, 68)
-        : (bi == 0) ? COL(54, 42, 35) : (bi == 1) ? COL(44, 46, 54) : COL(52, 32, 38);
+    int palKey = (rm->type == ROOM_DEVIL) ? 3
+        : (rm->type == ROOM_ANGEL) ? 4
+        : (rm->type == ROOM_CURSE) ? 5
+        : bi;
 
-    fill_rect(ROOM_X + sx, ROOM_Y + sy, ROOM_W, ROOM_H, wCol);
-    fill_rect(ROOM_X + WALL_T + sx, ROOM_Y + WALL_T + sy, ROOM_W - WALL_T * 2, ROOM_H - WALL_T * 2, fA);
-    for (int y = ROOM_Y + WALL_T; y < ROOM_Y + ROOM_H - WALL_T; y += 28) {
-        for (int x = ROOM_X + WALL_T; x < ROOM_X + ROOM_W - WALL_T; x += 28) {
-            if (((x / 28) + (y / 28)) % 2 == 0) fill_rect(x + 1 + sx, y + 1 + sy, 26, 26, fB);
-        }
-    }
+    /* Painted 432x222 dungeon stone room tinted per biome/special room */
+    blit_dungeon_bg(ROOM_X + sx, ROOM_Y + sy, palKey);
+    stroke_rect(ROOM_X + sx - 1, ROOM_Y + sy - 1, ROOM_W + 2, ROOM_H + 2, COL(46, 36, 32));
 
-    /* Flickering warm corner torch glows */
+    /* Subtle flickering warm corner torch glows + sconces */
     int flk = (int)(sinf(g_time * 14.0f) * 3.0f);
-    int trR = 32 + flk;
-    int txs[4] = {ROOM_X + 12 + sx, ROOM_X + ROOM_W - 12 + sx, ROOM_X + 12 + sx, ROOM_X + ROOM_W - 12 + sx};
-    int tys[4] = {ROOM_Y + 12 + sy, ROOM_Y + 12 + sy, ROOM_Y + ROOM_H - 12 + sy, ROOM_Y + ROOM_H - 12 + sy};
+    int trR = 36 + flk;
+    int txs[4] = {ROOM_X + 14 + sx, ROOM_X + ROOM_W - 14 + sx, ROOM_X + 14 + sx, ROOM_X + ROOM_W - 14 + sx};
+    int tys[4] = {ROOM_Y + 14 + sy, ROOM_Y + 14 + sy, ROOM_Y + ROOM_H - 14 + sy, ROOM_Y + ROOM_H - 14 + sy};
+    int tcR = (rm->type == ROOM_ANGEL) ? 140 : (rm->type == ROOM_CURSE) ? 190 : 255;
+    int tcG = (rm->type == ROOM_ANGEL) ? 210 : (rm->type == ROOM_CURSE) ? 110 : 165;
+    int tcB = (rm->type == ROOM_ANGEL) ? 255 : (rm->type == ROOM_CURSE) ? 255 : 65;
     for (int i = 0; i < 4; i++) {
-        blend_circle(txs[i], tys[i], trR, 255, 165, 65, 36);
-        fill_circle(txs[i], tys[i], 3, C_GOLD);
+        blend_circle(txs[i], tys[i], trR, tcR, tcG, tcB, 34);
+        fill_circle(txs[i], tys[i], 4, COL(255, 198, 92));
+        fill_circle(txs[i], tys[i] - 1, 2, COL(255, 248, 210));
     }
 
     /* Persistent ground decals */
     for (int i = 0; i < rm->decalCount; i++) {
-        if (rm->decals[i].active) fill_circle(rm->decals[i].x + sx, rm->decals[i].y + sy, rm->decals[i].r, rm->decals[i].col);
+        if (rm->decals[i].active) {
+            uint32_t dc = rm->decals[i].col;
+            blend_circle(rm->decals[i].x + sx, rm->decals[i].y + sy, rm->decals[i].r,
+                (int)(dc & 0xFFu), (int)((dc >> 8) & 0xFFu), (int)((dc >> 16) & 0xFFu), 130);
+        }
     }
 
     int cx = ROOM_X + ROOM_W / 2 + sx, cy = ROOM_Y + ROOM_H / 2 + sy;
 
-    /* Doors + padlocks + curse spikes + secret cracks */
+    /* Ornate Doors + padlocks + curse spikes + secret cracks */
     for (int d = 0; d < 4; d++) {
         int rx = (d < 2) ? cx - 18 : (d == 2 ? ROOM_X + sx : ROOM_X + ROOM_W - WALL_T + sx);
         int ry = (d >= 2) ? cy - 18 : (d == 0 ? ROOM_Y + sy : ROOM_Y + ROOM_H - WALL_T + sy);
         int rw = (d < 2) ? 36 : WALL_T, rh = (d < 2) ? WALL_T : 36;
         if (rm->doors[d]) {
-            uint32_t col = rm->doorLocked[d] ? C_GOLD : (rm->type == ROOM_CURSE ? C_PURPLE : (rm->cleared ? COL(10, 6, 6) : C_RED));
-            fill_rect(rx, ry, rw, rh, col);
-            if (rm->doorLocked[d]) stroke_rect(rx + 2, ry + 2, rw - 4, rh - 4, C_VOID);
+            draw_door_ornate(d, rx, ry, rw, rh, rm->doorLocked[d], rm->type == ROOM_CURSE, rm->cleared);
         } else if (rm->secretCrack[d]) {
-            fill_rect(rx + 6, ry + 6, rw - 12, rh - 12, COL(32, 24, 22));
-            stroke_rect(rx + 4, ry + 4, rw - 8, rh - 8, C_CYAN);
+            int scx = rx + rw / 2, scy = ry + rh / 2;
+            blend_circle(scx, scy, 12, 92, 225, 230, 50);
+            draw_line_px(scx - 5, scy - 5, scx, scy, C_CYAN);
+            draw_line_px(scx, scy, scx + 4, scy + 5, C_CYAN);
+            draw_line_px(scx, scy, scx - 4, scy + 4, C_CYAN);
         }
     }
 
     /* Devil / Angel Pact portal */
     if (rm->pactPortal > 0) {
         uint32_t pcol = (rm->pactPortal == 1) ? C_RED : C_SOUL;
-        blend_circle(cx, ROOM_Y + WALL_T + 2, 26, rm->pactPortal == 1 ? 220 : 120, rm->pactPortal == 1 ? 40 : 180, rm->pactPortal == 1 ? 60 : 255, 85);
-        fill_rect(cx - 16, ROOM_Y, 32, WALL_T + 4, pcol);
-        fill_rect(cx - 11, ROOM_Y + 3, 22, WALL_T - 1, C_VOID);
+        blend_circle(cx, ROOM_Y + WALL_T + 4, 30, rm->pactPortal == 1 ? 220 : 120, rm->pactPortal == 1 ? 40 : 180, rm->pactPortal == 1 ? 60 : 255, 88);
+        fill_rect(cx - 17, ROOM_Y, 34, WALL_T + 5, pcol);
+        fill_rect(cx - 12, ROOM_Y + 3, 24, WALL_T - 1, COL(12, 8, 12));
+        fill_circle(cx, ROOM_Y + WALL_T / 2 + 1, 5 + (int)(sinf(g_time * 8.0f) * 2.0f), pcol);
     }
 
     /* Floor hazards */
     for (int i = 0; i < MAX_HAZARDS; i++) {
         Hazard *h = &g_hazards[i]; if (!h->active) continue;
         float prog = 1.0f - (h->timer / h->maxTimer);
-        ring_circle((int)h->x + sx, (int)h->y + sy, (int)h->r, h->col);
-        fill_circle((int)h->x + sx, (int)h->y + sy, (int)(h->r * prog * 0.7f), h->col);
+        uint32_t hc = h->col;
+        ring_circle((int)h->x + sx, (int)h->y + sy, (int)h->r, hc);
+        blend_circle((int)h->x + sx, (int)h->y + sy, (int)(h->r * prog * 0.85f),
+            (int)(hc & 0xFFu), (int)((hc >> 8) & 0xFFu), (int)((hc >> 16) & 0xFFu), 110);
     }
 
-    /* Obstacles */
+    /* Shaded obstacles */
     for (int i = 0; i < rm->obsCount; i++) {
         Obstacle *o = &rm->obs[i]; if (!o->active) continue;
-        int ox = (int)o->x + sx, oy = (int)o->y + sy;
-        if (o->kind == OBS_ROCK) { fill_rect(ox - 11, oy - 10, 22, 20, COL(106, 94, 86)); fill_rect(ox - 8, oy - 8, 13, 9, COL(136, 122, 112)); stroke_rect(ox - 11, oy - 10, 22, 20, C_VOID); }
-        else { fill_circle(ox, oy, 10, COL(166, 114, 74)); fill_circle(ox, oy - 4, 5, COL(74, 44, 24)); }
+        draw_obstacle_shaded((int)o->x + sx, (int)o->y + sy, o->kind);
     }
 
     /* Slot Machine in Shop */
-    if (rm->hasSlotMachine) {
-        int mx = cx + 102, my = cy;
-        fill_rect(mx - 14, my - 18, 28, 34, COL(148, 34, 42));
-        stroke_rect(mx - 14, my - 18, 28, 34, C_GOLD);
-        fill_rect(mx - 9, my - 12, 18, 10, C_BONE);
-        draw_text(mx - 7, my - 10, "777", 1, C_RED);
-        draw_text(mx - 6, my + 20, "1$", 1, C_GOLD);
-    }
+    if (rm->hasSlotMachine) draw_slot_machine(cx + 102, cy);
 
     /* Challenge chest trigger */
     if (rm->type == ROOM_CHALLENGE && rm->challengeState == 0) {
-        fill_rect(cx - 14, cy - 10, 28, 20, C_ORANGE);
+        blend_circle(cx, cy, 20, 255, 160, 60, 60);
+        fill_rect(cx - 14, cy - 10, 28, 20, COL(138, 72, 28));
         stroke_rect(cx - 14, cy - 10, 28, 20, C_GOLD);
+        fill_rect(cx - 14, cy - 2, 28, 2, C_VOID);
+        fill_rect(cx - 3, cy - 4, 6, 6, C_GOLD);
         draw_text_center(cy + 14, "RETO", 1, C_ORANGE);
     }
 
-    /* Pedestals */
+    /* Relic Pedestals */
     for (int i = 0; i < 2; i++) {
         Pedestal *pd = &rm->peds[i]; if (!pd->active) continue;
         int px0 = (int)pd->x + sx, py0 = (int)pd->y + sy;
-        fill_rect(px0 - 12, py0 - 2, 24, 12, COL(124, 106, 96));
-        fill_circle(px0, py0 - 10, 8, RELIC_COLS[pd->relic]);
+        int floatY = (int)(sinf(g_time * 4.0f + i) * 2.5f);
+        uint32_t rc = RELIC_COLS[pd->relic];
+        blend_circle(px0, py0 - 11 + floatY, 15, (int)(rc & 0xFFu), (int)((rc >> 8) & 0xFFu), (int)((rc >> 16) & 0xFFu), 72);
+        fill_rect(px0 - 13, py0 - 2, 26, 12, C_VOID);
+        fill_rect(px0 - 12, py0 - 1, 24, 10, COL(116, 104, 96));
+        fill_rect(px0 - 10, py0, 20, 3, COL(156, 142, 132));
+        fill_circle(px0, py0 - 11 + floatY, 8, C_VOID);
+        fill_circle(px0, py0 - 11 + floatY, 7, rc);
+        fill_circle(px0 - 2, py0 - 13 + floatY, 2, COL(255, 255, 255));
         if (pd->costHeart > 0) draw_text(px0 - 9, py0 + 13, "1HP", 1, C_RED);
         else if (pd->price > 0) { char pr[10]; snprintf(pr, sizeof(pr), "%d$", pd->price); draw_text(px0 - 9, py0 + 13, pr, 1, C_GOLD); }
     }
 
-    /* Pickups */
+    /* Icon Pickups */
     for (int i = 0; i < rm->pickupCount; i++) {
         Pickup *pk = &rm->pickups[i]; if (!pk->active) continue;
-        int px0 = (int)pk->x + sx, py0 = (int)pk->y + sy + (int)(sinf(pk->bob) * 2.0f);
-        uint32_t col = (pk->kind == PK_COIN) ? C_GOLD : (pk->kind == PK_HEART) ? C_RED
-            : (pk->kind == PK_SOUL) ? C_SOUL : (pk->kind == PK_BOMB) ? C_ORANGE
-            : (pk->kind == PK_KEY) ? C_BONE : C_PINK;
-        if (pk->kind == PK_CARD) { fill_rect(px0 - 5, py0 - 7, 10, 14, C_PINK); stroke_rect(px0 - 5, py0 - 7, 10, 14, C_BONE); }
-        else fill_circle(px0, py0, 6, col);
+        int px0 = (int)pk->x + sx, py0 = (int)pk->y + sy + (int)(sinf(pk->bob) * 2.2f);
+        draw_pickup_icon(px0, py0, pk->kind);
         if (pk->price > 0) { char pr[10]; snprintf(pr, sizeof(pr), "%d$", pk->price); draw_text(px0 - 6, py0 + 10, pr, 1, C_GOLD); }
     }
 
+    /* Trapdoor */
     if (rm->hasTrapdoor) {
+        blend_circle(cx, cy - 10, 24, 92, 225, 230, 56);
+        fill_rect(cx - 17, cy - 27, 34, 34, C_VOID);
         fill_rect(cx - 16, cy - 26, 32, 32, C_CYAN);
-        fill_rect(cx - 12, cy - 22, 24, 24, COL(8, 5, 5));
-        fill_rect(cx - 8, cy - 16, 16, 3, COL(140, 98, 60));
-        fill_rect(cx - 8, cy - 8, 16, 3, COL(140, 98, 60));
+        fill_rect(cx - 12, cy - 22, 24, 24, COL(8, 5, 6));
+        fill_rect(cx - 9, cy - 17, 18, 3, COL(148, 104, 62));
+        fill_rect(cx - 9, cy - 10, 18, 3, COL(120, 82, 48));
+        fill_rect(cx - 9, cy - 3,  18, 3, COL(86, 56, 32));
     }
 
+    /* Active bombs */
     for (int i = 0; i < MAX_BOMBS; i++) {
         if (!g_bombsList[i].active) continue;
         int bx = (int)g_bombsList[i].x + sx, by = (int)g_bombsList[i].y + sy;
+        blend_circle(bx, by, 68, 255, 90, 36, 26);
         ring_circle(bx, by, 68, COL(255, 110, 44));
-        fill_circle(bx, by, 8, (g_bombsList[i].fuse < 0.5f && ((int)(g_time * 20) % 2 == 0)) ? C_RED : COL(40, 40, 48));
+        int hot = (g_bombsList[i].fuse < 0.5f && ((int)(g_time * 20) % 2 == 0));
+        fill_circle(bx, by, 9, C_VOID);
+        fill_circle(bx, by, 8, hot ? C_RED : COL(48, 52, 62));
+        fill_rect(bx - 4, by - 4, 3, 2, COL(170, 182, 200));
         fill_circle(bx + 5, by - 7, 3, C_GOLD);
     }
 
+    /* Enemies & Bosses */
     for (int e = 0; e < rm->enemyCount; e++) {
         Enemy *en = &rm->enemies[e]; if (!en->active) continue;
         int ex = (int)en->x + sx, ey = (int)en->y + sy;
-        uint32_t col = en->flash > 0 ? COL(255, 255, 255)
-            : (en->kind == E_FLY) ? COL(56, 44, 48) : (en->kind == E_HOPPER) ? COL(185, 112, 82)
-            : (en->kind == E_SPITTER) ? COL(200, 178, 160) : (en->kind == E_CHARGER) ? COL(158, 43, 55)
-            : (en->kind == E_ORBITER) ? COL(96, 68, 138) : (en->kind == E_BOSS_GORGOROTH) ? COL(148, 40, 50)
-            : (en->kind == E_BOSS_OSARIO) ? C_BONE : COL(45, 28, 65);
-        fill_circle(ex, ey, en->r, col);
-        if (en->isBoss && en->phase2) ring_circle(ex, ey, en->r + 4, C_RED);
-        fill_circle(ex - en->r / 3, ey - 2, en->isBoss ? 4 : 2, C_GOLD);
-        fill_circle(ex + en->r / 3, ey - 2, en->isBoss ? 4 : 2, C_GOLD);
+        draw_enemy_sprite(en, ex, ey);
         if (en->isBoss) {
             int bw = 176, bx = (SCREEN_W - bw) / 2;
+            fill_rect(bx - 1, 17, bw + 2, 10, C_VOID);
             fill_rect(bx, 18, bw, 8, COL(45, 18, 22));
             int fw = (int)(bw * (en->hp / en->maxHp)); if (fw < 0) fw = 0;
             fill_rect(bx, 18, fw, 8, en->phase2 ? C_ORANGE : C_RED);
+            fill_rect(bx, 18, fw, 2, COL(255, 198, 180));
             fill_rect(bx + bw / 2, 17, 2, 10, C_GOLD);
             char bt[48]; snprintf(bt, sizeof(bt), "%s%s", ENEMY_NAMES[en->kind], en->phase2 ? " [FASE 2]" : "");
             draw_text_center(7, bt, 1, en->phase2 ? C_ORANGE : C_BONE);
         }
     }
 
+    /* Continuous Crimson Laser */
     if (g_laserActive) {
         int thick = g_hasRelic[REL_TRIPLE] ? 14 : 8, lx = (int)g_px + sx, ly = (int)g_py + sy;
         if (g_laserDirX > 0)      { fill_rect(lx, ly - thick, ROOM_X + ROOM_W - WALL_T - lx, thick * 2, C_RED); fill_rect(lx, ly - thick / 2, ROOM_X + ROOM_W - WALL_T - lx, thick, C_BONE); }
@@ -1476,68 +1969,95 @@ static void render_play(void) {
         else if (g_laserDirY < 0) { fill_rect(lx - thick, ROOM_Y + WALL_T, thick * 2, ly - (ROOM_Y + WALL_T), C_RED); fill_rect(lx - thick / 2, ROOM_Y + WALL_T, thick, ly - (ROOM_Y + WALL_T), C_BONE); }
     }
 
-    if (g_hasRelic[REL_ORBITAL]) fill_circle((int)(g_px + cosf(g_orbAngle) * 28.0f) + sx, (int)(g_py + sinf(g_orbAngle) * 28.0f) + sy, 6, C_BONE);
-    if (g_shieldTimer > 0.0f) ring_circle((int)g_px + sx, (int)g_py + sy, 18, C_SOUL);
-    if (g_bookActiveRoom) ring_circle((int)g_px + sx, (int)g_py + sy, 15, C_RED);
-
-    int skipBlink = (g_invuln > 0.0f) && (((int)(g_invuln * 20.0f)) % 2 == 0);
-    if (!skipBlink) {
-        int px0 = (int)g_px + sx, py0 = (int)g_py + sy;
-        fill_circle(px0, py0 + 8, 9, COL(12, 8, 7));
-        fill_circle(px0, py0, 11, CHARS[g_charIdx].bodyCol);
-        fill_circle(px0 - 4 + g_lookX, py0 - 2 + g_lookY, 3, C_VOID);
-        fill_circle(px0 + 4 + g_lookX, py0 - 2 + g_lookY, 3, C_VOID);
-        fill_circle(px0 - 4 + g_lookX, py0 - 1 + g_lookY, 1, CHARS[g_charIdx].eyeCol);
-        fill_circle(px0 + 4 + g_lookX, py0 - 1 + g_lookY, 1, CHARS[g_charIdx].eyeCol);
+    /* Player Auras + Orbitals */
+    if (g_hasRelic[REL_ORBITAL]) {
+        int ox0 = (int)(g_px + cosf(g_orbAngle) * 28.0f) + sx;
+        int oy0 = (int)(g_py + sinf(g_orbAngle) * 28.0f) + sy;
+        blend_circle(ox0, oy0, 9, 220, 240, 255, 70);
+        fill_circle(ox0, oy0, 6, C_VOID);
+        fill_circle(ox0, oy0, 5, C_BONE);
+    }
+    if (g_shieldTimer > 0.0f) {
+        blend_circle((int)g_px + sx, (int)g_py + sy, 20, 121, 168, 248, 52);
+        ring_circle((int)g_px + sx, (int)g_py + sy, 18, C_SOUL);
+    }
+    if (g_bookActiveRoom) {
+        blend_circle((int)g_px + sx, (int)g_py + sy, 18, 217, 56, 72, 42);
+        ring_circle((int)g_px + sx, (int)g_py + sy, 15, C_RED);
     }
 
-    for (int i = 0; i < MAX_TEARS; i++) if (g_tears[i].active) fill_circle((int)g_tears[i].x + sx, (int)g_tears[i].y + sy, g_tears[i].r, g_tears[i].col);
+    /* Shaded player sprite */
+    int moving = (fabsf(g_pvx) > 0.1f || fabsf(g_pvy) > 0.1f);
+    int shooting = (g_shootCd > 0.0f || g_laserActive);
+    draw_player_sprite((int)g_px + sx, (int)g_py + sy, g_charIdx, g_lookX, g_lookY, moving, shooting, g_invuln);
+
+    /* Shaded Tears with inner specular highlight */
+    for (int i = 0; i < MAX_TEARS; i++) {
+        if (!g_tears[i].active) continue;
+        int tx = (int)g_tears[i].x + sx, ty = (int)g_tears[i].y + sy, tr = g_tears[i].r;
+        fill_circle(tx, ty, tr + 1, COL(12, 10, 14));
+        fill_circle(tx, ty, tr, g_tears[i].col);
+        if (tr >= 3) fill_rect(tx - 1, ty - 2, 2, 1, COL(255, 255, 255));
+    }
+
     for (int i = 0; i < MAX_PARTICLES; i++) if (g_parts[i].active) fill_rect((int)g_parts[i].x + sx - 1, (int)g_parts[i].y + sy - 1, 3, 3, g_parts[i].col);
+    draw_ambient_motes(rm->type);
     for (int i = 0; i < MAX_FTEXTS; i++) if (g_ftexts[i].active) draw_text((int)g_ftexts[i].x + sx - 10, (int)g_ftexts[i].y + sy, g_ftexts[i].text, 1, g_ftexts[i].col);
 
-    /* Top HUD */
+    /* Top HUD strip */
+    fill_rect(0, 0, SCREEN_W, 36, COL(14, 10, 11));
+    fill_rect(0, 35, SCREEN_W, 1, COL(58, 46, 42));
+
     for (int i = 0; i < g_maxHp / 2; i++) {
-        uint32_t hc = (g_hp >= (i + 1) * 2) ? C_RED : (g_hp == i * 2 + 1 ? COL(148, 36, 48) : COL(48, 32, 30));
-        fill_circle(24 + i * 13, 12, 5, hc);
+        int mode = (g_hp >= (i + 1) * 2) ? 2 : (g_hp == i * 2 + 1 ? 1 : 0);
+        draw_heart_icon(22 + i * 12, 12, mode, C_RED, COL(54, 34, 34));
     }
-    for (int i = 0; i < g_soulHp / 2; i++) fill_circle(24 + (g_maxHp / 2 + i) * 13, 12, 5, C_SOUL);
+    for (int i = 0; i < g_soulHp / 2; i++) {
+        draw_heart_icon(22 + (g_maxHp / 2 + i) * 12, 12, 2, C_SOUL, COL(24, 36, 58));
+    }
 
     char hud[64];
     snprintf(hud, sizeof(hud), "$:%d B:%d K:%d P%d %d", g_coins, g_bombs, g_keys, g_floor, g_score);
-    draw_text(18, 22, hud, 1, C_BONE);
+    draw_text(16, 23, hud, 1, C_BONE);
 
-    /* Active item charge bar top-center-left */
+    /* Active item charge bar */
     char actLbl[32];
     snprintf(actLbl, sizeof(actLbl), "L:%s", CHARS[g_charIdx].activeName);
-    draw_text(162, 22, actLbl, 1, g_activeCharge >= g_activeMax ? C_GOLD : C_MUTED);
+    draw_text(162, 23, actLbl, 1, g_activeCharge >= g_activeMax ? C_GOLD : C_MUTED);
     for (int i = 0; i < g_activeMax; i++) {
-        fill_rect(256 + i * 11, 22, 8, 7, (i < g_activeCharge) ? C_CYAN : COL(48, 38, 32));
+        fill_rect(256 + i * 11, 23, 8, 7, (i < g_activeCharge) ? C_CYAN : COL(48, 38, 32));
+        stroke_rect(256 + i * 11, 23, 8, 7, COL(18, 12, 12));
     }
 
     if (g_heldCard != CARD_NONE) {
         char cd[32]; snprintf(cd, sizeof(cd), "SEL:%s", CARD_NAMES[g_heldCard]);
-        draw_text(18, 260, cd, 1, C_PINK);
+        draw_text(18, 262, cd, 1, C_PINK);
     }
 
     /* Minimap top-right */
+    blend_rect(404, 4, 70, 29, 20, 14, 16, 190);
+    stroke_rect(404, 4, 70, 29, COL(74, 58, 52));
     for (int i = 0; i < g_roomCount; i++) {
         Room *mr = &g_rooms[i];
         if ((mr->type == ROOM_SECRET && !mr->visited) || mr->type == ROOM_DEVIL || mr->type == ROOM_ANGEL) continue;
-        int mx = 420 + mr->gx * 10, my = 16 + mr->gy * 6;
+        int mx = 420 + mr->gx * 10, my = 15 + mr->gy * 6;
         uint32_t mc = (i == g_curRoom) ? C_CYAN : (mr->type == ROOM_BOSS) ? C_RED : (mr->type == ROOM_TREASURE) ? C_GOLD
             : (mr->type == ROOM_SHOP) ? C_GREEN : (mr->type == ROOM_CURSE) ? C_PURPLE
-            : (mr->type == ROOM_CHALLENGE) ? C_ORANGE : (mr->visited ? COL(150, 130, 118) : COL(68, 55, 48));
+            : (mr->type == ROOM_CHALLENGE) ? C_ORANGE : (mr->visited ? COL(156, 136, 124) : COL(70, 56, 48));
         fill_rect(mx, my, 8, 4, mc);
     }
 
     if (g_bannerTimer > 0.0f) {
-        fill_rect(96, 46, 288, 34, C_PANEL); stroke_rect(96, 46, 288, 34, g_bannerCol);
+        blend_rect(96, 46, 288, 34, 22, 16, 18, 228);
+        stroke_rect(96, 46, 288, 34, g_bannerCol);
         draw_text_center(52, g_bannerText, 1, g_bannerCol);
         if (g_bannerSub[0]) draw_text_center(66, g_bannerSub, 1, C_BONE);
     }
 
     if (g_state == STATE_PAUSE) {
-        fill_rect(96, 56, 288, 162, C_PANEL); stroke_rect(96, 56, 288, 162, C_GOLD);
+        blend_rect(0, 0, SCREEN_W, SCREEN_H, 8, 6, 10, 145);
+        blend_rect(96, 56, 288, 162, 24, 18, 20, 236);
+        stroke_rect(96, 56, 288, 162, C_GOLD);
         draw_text_center(68, "PAUSA", 2, C_GOLD);
         char st[64];
         snprintf(st, sizeof(st), "DANO:%.1f  VEL:%.1f  %s", effective_dmg(), g_speed, g_audioMuted ? "MUTE" : "SONIDO");
@@ -1549,7 +2069,9 @@ static void render_play(void) {
         draw_text_center(178, "L: AUDIO ON/OFF", 1, C_MUTED);
         draw_text_center(194, "START/X: SEGUIR  |  SELECT: MENU", 1, C_CYAN);
     } else if (g_state == STATE_GAMEOVER) {
-        fill_rect(96, 66, 288, 140, C_PANEL); stroke_rect(96, 66, 288, 140, C_RED);
+        blend_rect(0, 0, SCREEN_W, SCREEN_H, 18, 6, 8, 155);
+        blend_rect(96, 66, 288, 140, 24, 16, 18, 238);
+        stroke_rect(96, 66, 288, 140, C_RED);
         draw_text_center(82, "HAS CAIDO", 2, C_RED);
         char st[64];
         snprintf(st, sizeof(st), "PISO: %d   ENEMIGOS: %d", g_floor, g_runKills);
@@ -1582,15 +2104,24 @@ int main(void) {
         switch (g_state) {
             case STATE_MENU:
                 g_bgmMode = BGM_MENU;
+                g_time += 1.0f / 60.0f;
+                if (pressed & PSP_CTRL_UP)    { g_menuCursor = (g_menuCursor + 3) % 4; sfx_trigger(SFX_UI); }
+                if (pressed & PSP_CTRL_DOWN)  { g_menuCursor = (g_menuCursor + 1) % 4; sfx_trigger(SFX_UI); }
                 if (pressed & PSP_CTRL_LEFT)  { g_charIdx = (g_charIdx + 2) % 3; sfx_trigger(SFX_UI); }
                 if (pressed & PSP_CTRL_RIGHT) { g_charIdx = (g_charIdx + 1) % 3; sfx_trigger(SFX_UI); }
-                if (pressed & PSP_CTRL_LTRIGGER) g_audioMuted = !g_audioMuted;
+                if (pressed & PSP_CTRL_LTRIGGER) { g_audioMuted = !g_audioMuted; sfx_trigger(SFX_UI); }
                 if (pressed & PSP_CTRL_SELECT) { g_state = STATE_BESTIARY; sfx_trigger(SFX_UI); }
-                if (pressed & (PSP_CTRL_START | PSP_CTRL_CROSS)) start_game();
+                if (pressed & (PSP_CTRL_START | PSP_CTRL_CROSS)) {
+                    if (g_menuCursor == 0) start_game();
+                    else if (g_menuCursor == 1) { g_charIdx = (g_charIdx + 1) % 3; sfx_trigger(SFX_UI); }
+                    else if (g_menuCursor == 2) { g_state = STATE_BESTIARY; sfx_trigger(SFX_UI); }
+                    else { g_audioMuted = !g_audioMuted; sfx_trigger(SFX_UI); }
+                }
                 render_menu();
                 break;
             case STATE_BESTIARY:
                 g_bgmMode = BGM_MENU;
+                g_time += 1.0f / 60.0f;
                 if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SELECT | PSP_CTRL_START)) { g_state = STATE_MENU; sfx_trigger(SFX_UI); }
                 render_bestiary();
                 break;
