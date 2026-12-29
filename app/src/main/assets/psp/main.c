@@ -1017,10 +1017,27 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
         g_lookX = sx; g_lookY = sy;
         if (g_hasRelic[REL_LASER]) {
             g_laserActive = 1; g_laserDirX = sx; g_laserDirY = sy;
+            if (g_shake < 1.3f) g_shake = 1.3f;
             g_laserTick -= dt;
             if (g_laserTick <= 0.0f) {
                 g_laserTick = 0.09f; sfx_trigger(SFX_LASER);
                 float thick = g_hasRelic[REL_TRIPLE] ? 20.0f : 12.0f;
+                /* Destroy pots along the beam path */
+                for (int o = 0; o < rm->obsCount; o++) {
+                    Obstacle *ob = &rm->obs[o];
+                    if (!ob->active || ob->kind != OBS_POT) continue;
+                    int potHit = (sx != 0 && fabsf(ob->y - g_py) < 10.0f + thick && (ob->x - g_px) * sx >= -4.0f) ||
+                                 (sy != 0 && fabsf(ob->x - g_px) < 10.0f + thick && (ob->y - g_py) * sy >= -4.0f);
+                    if (potHit) {
+                        ob->active = 0;
+                        spawn_particles(ob->x, ob->y, COL(188, 124, 82), 9);
+                        spawn_particles(ob->x, ob->y, C_ORANGE, 4);
+                        add_decal(rm, (int)ob->x, (int)ob->y, 7, COL(92, 54, 34));
+                        sfx_trigger(SFX_HIT);
+                        if (frand() < 0.45f) spawn_random_loot(rm, ob->x, ob->y);
+                    }
+                }
+                /* Burn enemies along the beam path */
                 for (int e = 0; e < rm->enemyCount; e++) {
                     Enemy *en = &rm->enemies[e];
                     if (!en->active) continue;
@@ -1029,10 +1046,15 @@ static void update_play(const SceCtrlData *pad, uint32_t pressed) {
                     if (hit) {
                         float ld = curDmg * 0.48f;
                         en->hp -= ld; en->flash = 0.08f;
+                        spawn_particles(en->x, en->y, C_ORANGE, 2);
                         if (ld >= 3.0f) add_ftext(en->x, en->y - 10, "CRIT!", C_GOLD);
                         if (en->hp <= 0) kill_enemy(rm, en);
                     }
                 }
+                /* Impact ember sparks at room wall */
+                float wx = (sx > 0) ? (ROOM_X + ROOM_W - WALL_T) : (sx < 0 ? (ROOM_X + WALL_T) : g_px);
+                float wy = (sy > 0) ? (ROOM_Y + ROOM_H - WALL_T) : (sy < 0 ? (ROOM_Y + WALL_T) : g_py);
+                spawn_particles(wx, wy, C_GOLD, 1);
             }
         } else if (g_shootCd <= 0.0f) {
             float ang = atan2f((float)sy, (float)sx);
@@ -1668,6 +1690,99 @@ static void draw_slot_machine(int mx, int my) {
     draw_text(mx - 6, my + 19, "1$", 1, C_GOLD);
 }
 
+static void draw_crimson_laser(int px0, int py0, int dirX, int dirY, int sx, int sy, int triple) {
+    int ox = px0 + dirX * 8;
+    int oy = py0 + dirY * 6;
+    int minX = ROOM_X + WALL_T + sx;
+    int maxX = ROOM_X + ROOM_W - WALL_T + sx;
+    int minY = ROOM_Y + WALL_T + sy;
+    int maxY = ROOM_Y + ROOM_H - WALL_T + sy;
+    int ex = (dirX > 0) ? maxX : (dirX < 0 ? minX : ox);
+    int ey = (dirY > 0) ? maxY : (dirY < 0 ? minY : oy);
+
+    int horiz = (dirX != 0);
+    int len = horiz ? abs(ex - ox) : abs(ey - oy);
+    if (len <= 0) return;
+
+    int xStart = (ox < ex) ? ox : ex;
+    int yStart = (oy < ey) ? oy : ey;
+
+    float pulse = 0.5f + 0.5f * sinf(g_time * 44.0f);
+    int baseR = triple ? 10 : 6;
+    int glowR = baseR + 9 + (int)(pulse * 3.0f);
+    int rubyR = baseR + 3 + (int)(pulse * 2.0f);
+    int coreR = (triple ? 4 : 2) + (int)(pulse * 1.5f);
+
+    /* 1. Soft wide crimson floor glow & mid aura */
+    if (horiz) {
+        blend_rect(xStart, oy - glowR, len, glowR * 2, 220, 28, 48, 52);
+        blend_rect(xStart, oy - rubyR, len, rubyR * 2, 255, 56, 72, 108);
+    } else {
+        blend_rect(ox - glowR, yStart, glowR * 2, len, 220, 28, 48, 52);
+        blend_rect(ox - rubyR, yStart, rubyR * 2, len, 255, 56, 72, 108);
+    }
+
+    /* 2. Organic pulsing plasma waves + incandescent white-hot core */
+    int seg = 6;
+    for (int d = 0; d < len; d += seg) {
+        int sl = (d + seg > len) ? (len - d) : seg;
+        float wave = sinf(g_time * 42.0f - (float)d * 0.16f);
+        float wave2 = cosf(g_time * 31.0f + (float)d * 0.23f);
+        int wob = (int)(wave * 2.0f);
+        int wEdge = baseR + (int)(fabsf(wave2) * 3.0f);
+        int wMid  = (baseR * 2) / 3 + (int)(pulse * 1.5f);
+        int wCore = coreR + ((d / seg) % 2 == 0 ? 1 : 0);
+        uint32_t outerCol = (wave > 0.0f) ? COL(206, 26, 48) : COL(168, 18, 40);
+        uint32_t midCol   = (wave2 > 0.0f) ? COL(255, 118, 68) : COL(255, 76, 76);
+        uint32_t coreCol  = COL(255, 242, 232);
+
+        if (horiz) {
+            int segX = ox + dirX * d - (dirX < 0 ? sl : 0);
+            fill_rect(segX, oy - wEdge + wob, sl, wEdge * 2, outerCol);
+            fill_rect(segX, oy - wMid + wob / 2, sl, wMid * 2, midCol);
+            fill_rect(segX, oy - wCore, sl, wCore * 2, coreCol);
+        } else {
+            int segY = oy + dirY * d - (dirY < 0 ? sl : 0);
+            fill_rect(ox - wEdge + wob, segY, wEdge * 2, sl, outerCol);
+            fill_rect(ox - wMid + wob / 2, segY, wMid * 2, sl, midCol);
+            fill_rect(ox - wCore, segY, wCore * 2, sl, coreCol);
+        }
+    }
+
+    /* 3. Spiraling energy helix arcs (extra gold-crimson braid with Triple synergy) */
+    int arcAmp = baseR + (triple ? 5 : 2);
+    for (int d = 4; d < len - 6; d += 8) {
+        int offA = (int)(sinf((float)d * 0.14f - g_time * 36.0f) * arcAmp);
+        int offB = (int)(sinf((float)d * 0.14f - g_time * 36.0f + PI_F) * arcAmp);
+        int ax0 = horiz ? (ox + dirX * d) : (ox + offA);
+        int ay0 = horiz ? (oy + offA) : (oy + dirY * d);
+        int bx0 = horiz ? (ox + dirX * d) : (ox + offB);
+        int by0 = horiz ? (oy + offB) : (oy + dirY * d);
+        fill_rect(ax0 - 1, ay0 - 1, 2, 2, triple ? C_GOLD : COL(255, 196, 150));
+        fill_rect(bx0 - 1, by0 - 1, 2, 2, COL(255, 96, 118));
+    }
+
+    /* 4. Muzzle vortex ring & flare at player origin */
+    int mR = baseR + 5 + (int)(pulse * 3.0f);
+    blend_circle(ox, oy, mR + 6, 255, 70, 72, 95);
+    ring_circle(ox, oy, mR, triple ? C_GOLD : COL(255, 130, 96));
+    fill_circle(ox, oy, baseR + 1, COL(255, 68, 72));
+    fill_circle(ox, oy, coreR + 2, COL(255, 246, 238));
+
+    /* 5. Fiery wall impact blast & bouncing flare rays */
+    int iR = baseR + 8 + (int)(sinf(g_time * 52.0f) * 3.0f);
+    blend_circle(ex, ey, iR + 8, 255, 92, 54, 110);
+    fill_circle(ex, ey, iR - 2, COL(235, 52, 58));
+    fill_circle(ex, ey, baseR + 1, COL(255, 168, 92));
+    fill_circle(ex, ey, coreR + 2, COL(255, 250, 240));
+    for (int k = 0; k < 4; k++) {
+        float a = g_time * 18.0f + (float)k * (PI_F * 0.5f);
+        int r1 = iR - 1, r2 = iR + 6 + (int)(pulse * 4.0f);
+        draw_line_px(ex + (int)(cosf(a) * r1), ey + (int)(sinf(a) * r1),
+                     ex + (int)(cosf(a) * r2), ey + (int)(sinf(a) * r2), C_GOLD);
+    }
+}
+
 static void draw_ambient_motes(int roomType) {
     int cr = 220, cg = 235, cb = 255;
     if (roomType == ROOM_DEVIL)      { cr = 255; cg = 110; cb = 90; }
@@ -1960,13 +2075,9 @@ static void render_play(void) {
         }
     }
 
-    /* Continuous Crimson Laser */
+    /* Continuous Crimson Plasma Laser */
     if (g_laserActive) {
-        int thick = g_hasRelic[REL_TRIPLE] ? 14 : 8, lx = (int)g_px + sx, ly = (int)g_py + sy;
-        if (g_laserDirX > 0)      { fill_rect(lx, ly - thick, ROOM_X + ROOM_W - WALL_T - lx, thick * 2, C_RED); fill_rect(lx, ly - thick / 2, ROOM_X + ROOM_W - WALL_T - lx, thick, C_BONE); }
-        else if (g_laserDirX < 0) { fill_rect(ROOM_X + WALL_T, ly - thick, lx - (ROOM_X + WALL_T), thick * 2, C_RED); fill_rect(ROOM_X + WALL_T, ly - thick / 2, lx - (ROOM_X + WALL_T), thick, C_BONE); }
-        else if (g_laserDirY > 0) { fill_rect(lx - thick, ly, thick * 2, ROOM_Y + ROOM_H - WALL_T - ly, C_RED); fill_rect(lx - thick / 2, ly, thick, ROOM_Y + ROOM_H - WALL_T - ly, C_BONE); }
-        else if (g_laserDirY < 0) { fill_rect(lx - thick, ROOM_Y + WALL_T, thick * 2, ly - (ROOM_Y + WALL_T), C_RED); fill_rect(lx - thick / 2, ROOM_Y + WALL_T, thick, ly - (ROOM_Y + WALL_T), C_BONE); }
+        draw_crimson_laser((int)g_px + sx, (int)g_py + sy, g_laserDirX, g_laserDirY, sx, sy, g_hasRelic[REL_TRIPLE]);
     }
 
     /* Player Auras + Orbitals */
